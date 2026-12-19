@@ -17,6 +17,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -229,8 +230,16 @@ class MainActivity : Activity() {
             setPadding(dp(28), dp(24), dp(28), dp(24))
         }
         col.addView(View(this), LinearLayout.LayoutParams(MATCH, 0, 1f))
-        col.addView(label("TUNING", 44f, p.accent, true).apply { gravity = Gravity.CENTER })
-        col.addView(label("FLOTANTE", 44f, p.accent2, true).apply { gravity = Gravity.CENTER })
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = roundRect(0x00000000, dp(36).toFloat())
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
+        }
+        col.addView(logo, LinearLayout.LayoutParams(dp(190), dp(190)).apply { bottomMargin = dp(18) })
+        col.addView(label("TUNING", 40f, p.accent, true).apply { gravity = Gravity.CENTER })
+        col.addView(label("FLOTANTE", 40f, p.accent2, true).apply { gravity = Gravity.CENTER })
         col.addView(
             label(
                 "Tus diseños de Car Parking Multiplayer, flotando sobre cualquier app.",

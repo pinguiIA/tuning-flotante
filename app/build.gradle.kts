@@ -14,8 +14,10 @@ android {
         applicationId = "com.lasombrarx.tuningflotante"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        // En GitHub cada compilación sube sola el número de versión (Android lo exige para actualizar)
+        val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = run
+        versionName = "1.0.$run"
     }
 
     signingConfigs {
