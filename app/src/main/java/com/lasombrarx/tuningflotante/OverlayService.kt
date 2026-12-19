@@ -6,7 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.ClipboardManager
-import android.content.ColorStateList
+import android.content.res.ColorStateList
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -341,7 +341,7 @@ class OverlayService : Service() {
             visibility = View.GONE
         }
         val field = EditText(this).apply {
-            hint = "Enlace de la imagen (https://…)"
+            this.hint = "Enlace de la imagen (https://…)"
             textSize = 13f
             setTextColor(p.text)
             setHintTextColor(p.sub)

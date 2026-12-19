@@ -2,7 +2,7 @@ package com.lasombrarx.tuningflotante
 
 import android.Manifest
 import android.app.Activity
-import android.content.ColorStateList
+import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
