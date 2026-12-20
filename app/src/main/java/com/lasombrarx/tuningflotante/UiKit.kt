@@ -101,3 +101,48 @@ fun Context.ghostButton(text: String, p: Palette, onClick: () -> Unit): TextView
         isClickable = true
         setOnClickListener { onClick() }
     }
+
+// ---------------------------------------------------------------------------
+// Estilo "premium": vidrio, animaciones suaves
+// ---------------------------------------------------------------------------
+
+fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
+
+/** Tarjeta tipo vidrio: translúcida, con un destello suave y borde fino. */
+fun glassBg(p: Palette, radiusPx: Float, strokePx: Int, strong: Boolean = false): GradientDrawable {
+    val top = if (p.light) 0xE6FFFFFF.toInt() else 0xCC232850.toInt()
+    val bottom = if (p.light) 0xCCF2F5FF.toInt() else 0xB3141629.toInt()
+    return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(top, bottom)).apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = radiusPx
+        setStroke(strokePx, withAlpha(p.accent, if (strong) 0xAA else 0x55))
+    }
+}
+
+/** Se encoge un poco al tocar: respuesta visual inmediata. */
+@android.annotation.SuppressLint("ClickableViewAccessibility")
+fun android.view.View.pressFeedback() {
+    setOnTouchListener { v, e ->
+        when (e.action) {
+            android.view.MotionEvent.ACTION_DOWN ->
+                v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80).start()
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                v.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+        }
+        false
+    }
+}
+
+/** Los hijos aparecen uno tras otro (sube y se desvanece hacia adentro). */
+fun staggerIn(group: android.view.ViewGroup, startDelay: Long = 0L) {
+    for (i in 0 until group.childCount) {
+        val c = group.getChildAt(i)
+        c.alpha = 0f
+        c.translationY = 28f * group.resources.displayMetrics.density / 2f
+        c.animate().alpha(1f).translationY(0f)
+            .setStartDelay(startDelay + i * 70L)
+            .setDuration(360)
+            .setInterpolator(android.view.animation.DecelerateInterpolator())
+            .start()
+    }
+}

@@ -23,7 +23,19 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.text.InputType
+import android.animation.ValueAnimator
+import android.transition.ChangeImageTransform
+import android.transition.TransitionManager
+import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.ProgressBar
+import java.io.IOException
+import java.net.MalformedURLException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -57,22 +69,35 @@ class OverlayService : Service() {
         private const val CHANNEL = "overlay"
         private const val NOTIF_ID = 1
         private const val MAX_BYTES = 40 * 1024 * 1024
+        private const val OPACITY_MIN = 5       // %
+        private const val OPACITY_MAX = 100     // %
     }
+
+    /** Error de carga con un mensaje claro para la persona. */
+    private class LoadError(msg: String) : Exception(msg)
 
     private lateinit var wm: WindowManager
     private lateinit var pal: Palette
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    private var destroyed = false
+    private var loadToken = 0
 
     // Ventana
     private var windowView: LinearLayout? = null
     private var windowParams: WindowManager.LayoutParams? = null
     private var windowAttached = false
+    private var contentView: FrameLayout? = null
     private var imageView: ImageView? = null
     private var hintView: TextView? = null
+    private var loadingView: ProgressBar? = null
     private var inputRow: LinearLayout? = null
     private var inputField: EditText? = null
     private var resizeHandle: TextView? = null
+    private var lockIcon: IconView? = null
+    private var fitIcon: IconView? = null
+    private var opacityLabel: TextView? = null
+    private var opacitySeek: SeekBar? = null
     private var locked = false
     private var fill = false
     private var currentBitmap: Bitmap? = null
@@ -97,7 +122,8 @@ class OverlayService : Service() {
         when (intent?.action) {
             ACTION_IMAGE_URI -> {
                 val uri = intent.data
-                if (uri != null) loadFromUri(uri) else showWindow()
+                showWindow()
+                if (uri != null) loadFromUri(uri)
             }
             ACTION_PICK_CANCELED -> showWindow()
             else -> {
@@ -108,11 +134,24 @@ class OverlayService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Al girar la pantalla todo debe seguir dentro de los límites.
+        main.post { clampAll() }
+    }
+
     override fun onDestroy() {
+        destroyed = true
+        loadToken++
+        main.removeCallbacksAndMessages(null)
         removeWindow()
         removeBubble()
         Prefs.setEnabled(this, false)
-        io.shutdown()
+        io.shutdownNow()
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
         super.onDestroy()
     }
 
@@ -147,6 +186,51 @@ class OverlayService : Service() {
     }
 
     // ------------------------------------------------------------------
+    // Pantalla y límites
+    // ------------------------------------------------------------------
+
+    private fun screenW(): Int = resources.displayMetrics.widthPixels
+    private fun screenH(): Int = resources.displayMetrics.heightPixels
+
+    /** Mantiene la ventana y el círculo dentro de la pantalla (p. ej. tras girar). */
+    private fun clampAll() {
+        if (destroyed) return
+        val sw = screenW()
+        val sh = screenH()
+        windowParams?.let { p ->
+            if (windowAttached) {
+                p.width = p.width.coerceAtMost(sw)
+                p.height = p.height.coerceAtMost(sh)
+                val v = windowView
+                val w = if (v != null && v.width > 0) minOf(v.width, p.width) else p.width
+                val h = if (v != null && v.height > 0) minOf(v.height, p.height) else p.height
+                p.x = p.x.coerceIn(0, maxOf(0, sw - w))
+                p.y = p.y.coerceIn(0, maxOf(0, sh - h))
+                try {
+                    wm.updateViewLayout(windowView, p)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        bubbleParams?.let { p ->
+            if (bubbleAttached) {
+                p.x = p.x.coerceIn(0, maxOf(0, sw - p.width))
+                p.y = p.y.coerceIn(0, maxOf(0, sh - p.height))
+                try {
+                    wm.updateViewLayout(bubbleView, p)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun haptic(v: View) {
+        if (Prefs.haptics(this)) {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Parámetros de ventana
     // ------------------------------------------------------------------
 
@@ -171,7 +255,12 @@ class OverlayService : Service() {
         } else {
             p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
-        if (windowAttached) wm.updateViewLayout(windowView, p)
+        if (windowAttached) {
+            try {
+                wm.updateViewLayout(windowView, p)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -179,21 +268,32 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------
 
     private fun showWindow() {
+        if (destroyed) return
         if (windowView == null) buildWindow()
         removeBubble()
         if (!windowAttached) {
-            wm.addView(windowView, windowParams)
-            windowAttached = true
+            try {
+                wm.addView(windowView, windowParams)
+                windowAttached = true
+            } catch (_: Exception) {
+                toast("No se pudo mostrar la ventana. Revisa el permiso de superposición.")
+            }
         }
     }
 
     private fun showBubble() {
+        if (destroyed) return
         removeWindow()
         if (bubbleView == null) buildBubble()
         if (!bubbleAttached) {
-            wm.addView(bubbleView, bubbleParams)
-            bubbleAttached = true
+            try {
+                wm.addView(bubbleView, bubbleParams)
+                bubbleAttached = true
+            } catch (_: Exception) {
+                toast("No se pudo mostrar el círculo. Revisa el permiso de superposición.")
+            }
         }
+        clampAll()
     }
 
     private fun removeWindow() {
@@ -238,14 +338,36 @@ class OverlayService : Service() {
             }
             elevation = dp(6).toFloat()
         }
-        val dm = resources.displayMetrics
         val params = makeParams(size, size, false).apply {
-            x = dm.widthPixels - size - dp(8)
-            y = dm.heightPixels / 3
+            x = screenW() - size - dp(8)
+            y = screenH() / 3
         }
-        attachDrag(tv, params, tv, { true }) { showWindow() }
+        attachDrag(tv, params, tv, { true }, { haptic(tv); showWindow() }) { snapBubble() }
         bubbleView = tv
         bubbleParams = params
+    }
+
+    /** Pega el círculo al borde izquierdo o derecho (si está activado en Ajustes). */
+    private fun snapBubble() {
+        if (!Prefs.snapEdges(this)) return
+        val p = bubbleParams ?: return
+        val v = bubbleView ?: return
+        if (!bubbleAttached) return
+        val margin = dp(6)
+        val target = if (p.x + p.width / 2 < screenW() / 2) margin else screenW() - p.width - margin
+        ValueAnimator.ofInt(p.x, target).apply {
+            duration = 220
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                if (!bubbleAttached || destroyed) return@addUpdateListener
+                p.x = it.animatedValue as Int
+                try {
+                    wm.updateViewLayout(v, p)
+                } catch (_: Exception) {
+                }
+            }
+            start()
+        }
     }
 
     // ------------------------------------------------------------------
@@ -254,15 +376,16 @@ class OverlayService : Service() {
 
     private fun buildWindow() {
         val p = pal
-        val dm = resources.displayMetrics
         val sizes = arrayOf(intArrayOf(220, 290), intArrayOf(290, 370), intArrayOf(350, 450))
         val sz = sizes[Prefs.windowSize(this).coerceIn(0, 2)]
-        val w = minOf(dp(sz[0]), dm.widthPixels)
-        val h = minOf(dp(sz[1]), dm.heightPixels)
+        val w = minOf(dp(sz[0]), screenW())
+        val h = minOf(dp(sz[1]), screenH())
 
+        // El fondo del contenedor es solo el borde: el centro queda transparente
+        // para que, con poca opacidad, se vea lo que hay debajo (el juego).
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundRect(p.surface, dp(16).toFloat(), p.accent, dp(2))
+            background = roundRect(0x00000000, dp(16).toFloat(), p.accent, dp(2))
             setPadding(dp(2), dp(2), dp(2), dp(2))
             outlineProvider = ViewOutlineProvider.BACKGROUND
             clipToOutline = true
@@ -275,35 +398,26 @@ class OverlayService : Service() {
             setBackgroundColor(p.surface2)
         }
 
-        fun barBtn(t: String, onClick: ((TextView) -> Unit)?): TextView =
-            TextView(this).apply {
-                text = t
-                textSize = 16f
-                gravity = Gravity.CENTER
-                setTextColor(p.text)
-                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
-                if (onClick != null) setOnClickListener { v -> onClick(v as TextView) }
+        fun barBtn(kind: IconKind, color: Int = p.text, onClick: ((IconView) -> Unit)?): IconView =
+            IconView(this, kind, color).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+                if (onClick != null) {
+                    isClickable = true
+                    setOnClickListener { v ->
+                        haptic(v)
+                        pop(v)
+                        onClick(v as IconView)
+                    }
+                }
             }
 
-        val moveBtn = barBtn("✥", null)
-        val linkBtn = barBtn("🔗") { toggleInput() }
-        val galBtn = barBtn("🖼") { pickImage() }
-        val fitBtn = barBtn(if (fill) "▣" else "▢") { b ->
-            fill = !fill
-            b.text = if (fill) "▣" else "▢"
-            imageView?.scaleType =
-                if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
-            toast(if (fill) "Imagen: llenar la ventana" else "Imagen: completa")
-        }
-        val lockBtn = barBtn(if (locked) "🔒" else "🔓") { b ->
-            locked = !locked
-            b.text = if (locked) "🔒" else "🔓"
-            resizeHandle?.visibility = if (locked) View.INVISIBLE else View.VISIBLE
-            toast(if (locked) "Ventana bloqueada" else "Ventana desbloqueada")
-        }
-        val minBtn = barBtn("—") { showBubble() }
-        val closeBtn = barBtn("✕") { stopSelf() }
-        closeBtn.setTextColor(p.accent2)
+        val moveBtn = barBtn(IconKind.MOVE, p.sub, null)
+        val linkBtn = barBtn(IconKind.LINK) { toggleInput() }
+        val galBtn = barBtn(IconKind.GALLERY) { pickImage() }
+        val fitBtn = barBtn(if (fill) IconKind.FILL else IconKind.FIT) { toggleFit() }
+        val lockBtn = barBtn(if (locked) IconKind.LOCK_CLOSED else IconKind.LOCK_OPEN) { toggleLock() }
+        val minBtn = barBtn(IconKind.MINIMIZE) { showBubble() }
+        val closeBtn = barBtn(IconKind.CLOSE, p.accent2) { stopSelf() }
 
         bar.addView(moveBtn)
         bar.addView(linkBtn)
@@ -314,9 +428,8 @@ class OverlayService : Service() {
         bar.addView(closeBtn)
 
         // ---- Contenido ----
-        val content = FrameLayout(this).apply {
-            setBackgroundColor(if (p.light) 0xFFE9EDF8.toInt() else 0xFF0E1020.toInt())
-        }
+        // Sin imagen: fondo oscuro con el mensaje. Con imagen: transparente.
+        val content = FrameLayout(this)
         val img = ImageView(this).apply {
             scaleType = if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
             currentBitmap?.let { setImageBitmap(it) }
@@ -324,13 +437,20 @@ class OverlayService : Service() {
         content.addView(img, FrameLayout.LayoutParams(MATCH, MATCH))
 
         val hint = TextView(this).apply {
-            text = "Pega un enlace 🔗\no elige una imagen 🖼"
+            text = "Pega un enlace\no elige una imagen de la galería"
             gravity = Gravity.CENTER
             textSize = 14f
             setTextColor(p.sub)
             visibility = if (currentBitmap == null) View.VISIBLE else View.GONE
         }
         content.addView(hint, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        val loading = ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(p.accent)
+            visibility = View.GONE
+        }
+        content.addView(loading, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
 
         // Fila para pegar el enlace
         val row = LinearLayout(this).apply {
@@ -369,7 +489,7 @@ class OverlayService : Service() {
                 setTextColor(p.onAccent)
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 background = gradientRect(p.accent, p.accent2, dp(8).toFloat())
-                setOnClickListener { onClick() }
+                setOnClickListener { haptic(it); onClick() }
             }
 
         row.addView(field, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -386,51 +506,129 @@ class OverlayService : Service() {
             setBackgroundColor(p.surface2)
             setPadding(dp(10), 0, 0, 0)
         }
-        bottom.addView(label("☼", 14f, p.sub))
+        bottom.addView(label("Opacidad", 11f, p.sub))
+        val initial = Prefs.initialOpacity(this)
+        val pct = label("$initial%", 12f, p.accent, true).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(42)
+            setPadding(dp(4), 0, dp(4), 0)
+        }
         val seek = SeekBar(this).apply {
-            max = 80
-            progress = 80
+            max = OPACITY_MAX - OPACITY_MIN
+            progress = initial - OPACITY_MIN
             progressTintList = ColorStateList.valueOf(p.accent)
             thumbTintList = ColorStateList.valueOf(p.accent2)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
-                    img.alpha = (20 + v) / 100f
+                    val percent = OPACITY_MIN + v
+                    // Solo la imagen cambia: la barra y los botones siguen visibles.
+                    img.alpha = percent / 100f
+                    pct.text = "$percent%"
                 }
 
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         }
+        img.alpha = initial / 100f
+        // Tocar el porcentaje vuelve a 100% con una animación suave
+        pct.setOnClickListener {
+            haptic(it)
+            val from = seek.progress
+            ValueAnimator.ofInt(from, seek.max).apply {
+                duration = 250
+                addUpdateListener { a -> seek.progress = a.animatedValue as Int }
+                start()
+            }
+        }
         bottom.addView(seek, LinearLayout.LayoutParams(0, dp(34), 1f))
+        bottom.addView(pct, LinearLayout.LayoutParams(WRAP, dp(34)))
         val handle = TextView(this).apply {
             text = "◢"
             textSize = 20f
             gravity = Gravity.CENTER
             setTextColor(p.accent)
-            visibility = if (locked) View.INVISIBLE else View.VISIBLE
         }
         bottom.addView(handle, LinearLayout.LayoutParams(dp(40), dp(34)))
 
-        root.addView(bar, LinearLayout.LayoutParams(MATCH, dp(36)))
+        root.addView(bar, LinearLayout.LayoutParams(MATCH, dp(38)))
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
         root.addView(bottom, LinearLayout.LayoutParams(MATCH, dp(34)))
 
         val params = makeParams(w, h, false).apply {
-            x = dp(24)
-            y = dp(120)
+            x = dp(24).coerceAtMost(maxOf(0, screenW() - w))
+            y = dp(120).coerceAtMost(maxOf(0, screenH() - h))
         }
 
-        attachDrag(content, params, root, { !locked }, null)
-        attachDrag(moveBtn, params, root, { !locked }, null)
+        attachDrag(content, params, root, { !locked }, null, null)
+        attachDrag(moveBtn, params, root, { !locked }, null, null)
         attachResize(handle, params, root)
 
         windowView = root
         windowParams = params
+        contentView = content
         imageView = img
         hintView = hint
+        loadingView = loading
         inputRow = row
         inputField = field
         resizeHandle = handle
+        lockIcon = lockBtn
+        fitIcon = fitBtn
+        opacityLabel = pct
+        opacitySeek = seek
+
+        applyBackground()
+        applyLockState(animate = false)
+    }
+
+    /** Fondo oscuro solo cuando no hay imagen; con imagen es transparente. */
+    private fun applyBackground() {
+        val p = pal
+        contentView?.setBackgroundColor(
+            if (currentBitmap == null) (if (p.light) 0xFFE9EDF8.toInt() else 0xFF0E1020.toInt()) else 0x00000000
+        )
+    }
+
+    /** Un solo lugar que sincroniza icono, movimiento y cambio de tamaño. */
+    private fun applyLockState(animate: Boolean) {
+        lockIcon?.kind = if (locked) IconKind.LOCK_CLOSED else IconKind.LOCK_OPEN
+        lockIcon?.setIconColor(if (locked) pal.accent else pal.text)
+        resizeHandle?.apply {
+            isEnabled = !locked
+            if (animate) animate().alpha(if (locked) 0.25f else 1f).setDuration(180).start()
+            else alpha = if (locked) 0.25f else 1f
+        }
+        if (animate) lockIcon?.let { pop(it) }
+    }
+
+    private fun toggleLock() {
+        locked = !locked
+        applyLockState(animate = true)
+        toast(if (locked) "Ventana bloqueada" else "Ventana desbloqueada")
+    }
+
+    private fun toggleFit() {
+        fill = !fill
+        fitIcon?.kind = if (fill) IconKind.FILL else IconKind.FIT
+        val c = contentView
+        val img = imageView
+        if (c != null && img != null) {
+            TransitionManager.beginDelayedTransition(c, ChangeImageTransform().setDuration(240))
+            img.scaleType =
+                if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+        }
+        toast(if (fill) "Imagen: llenar la ventana" else "Imagen: completa")
+    }
+
+    private fun pop(v: View) {
+        v.animate().cancel()
+        v.scaleX = 1f
+        v.scaleY = 1f
+        v.animate().scaleX(0.75f).scaleY(0.75f).setDuration(70).withEndAction {
+            v.animate().scaleX(1f).scaleY(1f).setDuration(160)
+                .setInterpolator(OvershootInterpolator(3f)).start()
+        }.start()
     }
 
     // ------------------------------------------------------------------
@@ -442,7 +640,8 @@ class OverlayService : Service() {
         params: WindowManager.LayoutParams,
         target: View,
         canDrag: () -> Boolean,
-        onTap: (() -> Unit)?
+        onTap: (() -> Unit)?,
+        onDrop: (() -> Unit)?
     ) {
         val slop = dp(6)
         handle.setOnTouchListener(object : View.OnTouchListener {
@@ -467,9 +666,10 @@ class OverlayService : Service() {
                         val dy = (e.rawY - sy).toInt()
                         if (!moved && (abs(dx) > slop || abs(dy) > slop)) moved = true
                         if (moved && canDrag()) {
-                            val dm = resources.displayMetrics
-                            params.x = (ox + dx).coerceIn(0, maxOf(0, dm.widthPixels - target.width))
-                            params.y = (oy + dy).coerceIn(0, maxOf(0, dm.heightPixels - target.height))
+                            val w = if (target.width > 0) target.width else params.width
+                            val h = if (target.height > 0) target.height else params.height
+                            params.x = (ox + dx).coerceIn(0, maxOf(0, screenW() - w))
+                            params.y = (oy + dy).coerceIn(0, maxOf(0, screenH() - h))
                             try {
                                 wm.updateViewLayout(target, params)
                             } catch (_: Exception) {
@@ -478,9 +678,10 @@ class OverlayService : Service() {
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) onTap?.invoke()
+                        if (!moved) onTap?.invoke() else if (canDrag()) onDrop?.invoke()
                         return true
                     }
+                    MotionEvent.ACTION_CANCEL -> return true
                 }
                 return false
             }
@@ -495,10 +696,14 @@ class OverlayService : Service() {
             var sy = 0f
             var w0 = 0
             var h0 = 0
+            var active = false
 
             override fun onTouch(v: View, e: MotionEvent): Boolean {
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> {
+                        // Bloqueada: no se puede cambiar el tamaño
+                        if (locked) return true
+                        active = true
                         sx = e.rawX
                         sy = e.rawY
                         w0 = params.width
@@ -506,16 +711,24 @@ class OverlayService : Service() {
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val dm = resources.displayMetrics
-                        params.width = (w0 + (e.rawX - sx).toInt()).coerceIn(minW, dm.widthPixels)
-                        params.height = (h0 + (e.rawY - sy).toInt()).coerceIn(minH, dm.heightPixels)
+                        if (locked || !active) return true
+                        // El tamaño máximo es lo que queda de pantalla desde la esquina de la ventana
+                        val maxW = maxOf(minW.coerceAtMost(screenW()), screenW() - params.x)
+                        val maxH = maxOf(minH.coerceAtMost(screenH()), screenH() - params.y)
+                        params.width = (w0 + (e.rawX - sx).toInt())
+                            .coerceIn(minW.coerceAtMost(maxW), maxW)
+                        params.height = (h0 + (e.rawY - sy).toInt())
+                            .coerceIn(minH.coerceAtMost(maxH), maxH)
                         try {
                             wm.updateViewLayout(target, params)
                         } catch (_: Exception) {
                         }
                         return true
                     }
-                    MotionEvent.ACTION_UP -> return true
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        active = false
+                        return true
+                    }
                 }
                 return false
             }
@@ -536,6 +749,7 @@ class OverlayService : Service() {
         val f = inputField ?: return
         f.requestFocus()
         main.postDelayed({
+            if (destroyed) return@postDelayed
             val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
             imm.showSoftInput(f, InputMethodManager.SHOW_IMPLICIT)
         }, 200)
@@ -571,7 +785,10 @@ class OverlayService : Service() {
     private fun submitLink() {
         val url = inputField?.text?.toString()?.trim().orEmpty()
         hideInput()
-        if (url.isEmpty()) return
+        if (url.isEmpty()) {
+            toast("Escribe o pega un enlace primero")
+            return
+        }
         loadFromUrl(url)
     }
 
@@ -589,68 +806,125 @@ class OverlayService : Service() {
     }
 
     // ------------------------------------------------------------------
-    // Carga de imágenes
+    // Carga de imágenes (en segundo plano, sin bloquear la pantalla)
     // ------------------------------------------------------------------
 
+    private fun setLoading(on: Boolean) {
+        loadingView?.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) hintView?.visibility = View.GONE
+        else if (currentBitmap == null) hintView?.visibility = View.VISIBLE
+    }
+
     private fun loadFromUrl(raw: String) {
-        if (!(raw.startsWith("http://") || raw.startsWith("https://"))) {
+        val url = raw.trim()
+        if (!(url.startsWith("http://", true) || url.startsWith("https://", true))) {
             toast("El enlace debe empezar con http:// o https://")
             return
         }
-        toast("Cargando imagen…")
-        io.execute {
-            var bmp: Bitmap? = null
-            try {
-                val conn = URL(raw).openConnection() as HttpURLConnection
-                conn.connectTimeout = 15000
-                conn.readTimeout = 20000
-                conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) TuningFlotante")
-                if (conn.contentLength in 1..MAX_BYTES || conn.contentLength <= 0) {
-                    val bytes = conn.inputStream.use { it.readBytes() }
-                    if (bytes.size <= MAX_BYTES) bmp = decodeSampled(bytes)
-                }
-                conn.disconnect()
-            } catch (_: Exception) {
-            }
-            val result = bmp
-            main.post {
-                if (result != null) {
-                    setBitmap(result)
-                } else {
-                    toast("No se pudo cargar. El enlace debe ser directo a una imagen.")
-                }
-                showWindow()
-            }
+        try {
+            URL(url)
+        } catch (_: MalformedURLException) {
+            toast("El enlace no es válido")
+            return
         }
+        startLoad { downloadBitmap(url) }
     }
 
     private fun loadFromUri(uri: Uri) {
-        io.execute {
-            var bmp: Bitmap? = null
-            try {
-                contentResolver.openInputStream(uri)?.use { s ->
-                    val bytes = s.readBytes()
-                    if (bytes.size <= MAX_BYTES) bmp = decodeSampled(bytes)
-                }
-            } catch (_: Exception) {
-            }
-            val result = bmp
-            main.post {
-                if (result != null) {
-                    setBitmap(result)
-                } else {
-                    toast("No se pudo abrir esa imagen")
-                }
-                showWindow()
-            }
+        startLoad {
+            val stream = contentResolver.openInputStream(uri)
+                ?: throw LoadError("No se pudo abrir esa imagen")
+            val bytes = stream.use { readCapped(it) }
+            decodeSampled(bytes) ?: throw LoadError("Ese archivo no es una imagen válida")
         }
+    }
+
+    /** Ejecuta la carga en el hilo de fondo y reporta el resultado en el hilo principal. */
+    private fun startLoad(job: () -> Bitmap) {
+        val token = ++loadToken
+        setLoading(true)
+        try {
+            io.execute {
+                var bmp: Bitmap? = null
+                var error: String? = null
+                try {
+                    bmp = job()
+                } catch (e: LoadError) {
+                    error = e.message
+                } catch (e: OutOfMemoryError) {
+                    error = "La imagen es demasiado grande para este teléfono"
+                } catch (e: UnknownHostException) {
+                    error = "Sin conexión a internet o el sitio no existe"
+                } catch (e: SocketTimeoutException) {
+                    error = "El servidor tardó demasiado en responder"
+                } catch (e: IOException) {
+                    error = "Error de conexión al descargar la imagen"
+                } catch (e: Exception) {
+                    error = "No se pudo cargar la imagen"
+                }
+                val result = bmp
+                val msg = error
+                main.post {
+                    if (destroyed || token != loadToken) return@post
+                    setLoading(false)
+                    if (result != null) {
+                        setBitmap(result)
+                    } else {
+                        toast(msg ?: "No se pudo cargar la imagen")
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            setLoading(false)
+        }
+    }
+
+    private fun downloadBitmap(raw: String): Bitmap {
+        val conn = URL(raw).openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 15000
+            conn.readTimeout = 20000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) TuningFlotante")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw LoadError("El servidor respondió con error ($code)")
+            }
+            val len = conn.contentLengthLong
+            if (len > MAX_BYTES) throw LoadError("La imagen es demasiado grande (máximo 40 MB)")
+            val bytes = conn.inputStream.use { readCapped(it) }
+            return decodeSampled(bytes) ?: run {
+                val type = conn.contentType.orEmpty()
+                if (type.isNotEmpty() && !type.startsWith("image/", true)) {
+                    throw LoadError("El enlace no es una imagen directa")
+                }
+                throw LoadError("El enlace no tiene una imagen válida")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Lee como máximo MAX_BYTES para no llenar la memoria. */
+    private fun readCapped(input: java.io.InputStream): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_BYTES) throw LoadError("La imagen es demasiado grande (máximo 40 MB)")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun setBitmap(bmp: Bitmap) {
         currentBitmap = bmp
         imageView?.setImageBitmap(bmp)
         hintView?.visibility = View.GONE
+        applyBackground()
     }
 
     private fun decodeSampled(bytes: ByteArray): Bitmap? {
@@ -684,6 +958,8 @@ class OverlayService : Service() {
     }
 
     private fun toast(msg: String) {
-        main.post { Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show() }
+        main.post {
+            if (!destroyed) Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+        }
     }
 }

@@ -9,3 +9,7 @@ que se mueve, cambia de tamaño y ajusta su opacidad encima de cualquier app.
   - Sin secretos: genera un APK debug (pruebas).
   - Con secretos `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`:
     genera APK release firmado + AAB (Play Store).
+
+
+## Actualizaciones
+Ver `PUBLICAR.md` para publicar versiones y cómo funciona el aviso de actualización.

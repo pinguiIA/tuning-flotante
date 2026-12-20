@@ -1,0 +1,6 @@
+Nuevo diseño premium con olas animadas y tarjetas de cristal
+Candado corregido: bloquea de verdad mover y cambiar el tamaño
+Opacidad de 5% a 100%: ahora puedes ver el auto del juego a través de la imagen
+Mejor carga de imágenes con indicador y mensajes de error claros
+Nuevos ajustes: opacidad inicial, bordes, vibración y restablecer
+Actualizaciones automáticas desde la app

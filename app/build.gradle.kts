@@ -17,7 +17,8 @@ android {
         // En GitHub cada compilación sube sola el número de versión (Android lo exige para actualizar)
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionCode = run
-        versionName = "1.0.$run"
+        // En una publicación (etiqueta v1.2.3) el workflow entrega VERSION_NAME=1.2.3
+        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.$run"
     }
 
     signingConfigs {

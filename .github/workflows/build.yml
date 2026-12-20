@@ -3,7 +3,11 @@ name: Compilar Tuning Flotante
 on:
   push:
     branches: [main]
+    tags: ["v*"]          # al crear una etiqueta v1.2.3 se publica una versión
   workflow_dispatch:
+
+permissions:
+  contents: write         # necesario para crear la publicación (Release)
 
 jobs:
   build:
@@ -13,6 +17,7 @@ jobs:
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -25,10 +30,18 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      # Una publicación SIEMPRE debe ir firmada con tu llave (si no, nadie podría actualizar).
+      - name: Exigir llave de firma en publicaciones
+        if: env.IS_RELEASE == 'true' && env.KEYSTORE_BASE64 == ''
+        run: |
+          echo "Faltan los secretos de firma: no se publica una versión sin firmar."
+          exit 1
+
       # Con keystore (secretos configurados): APK firmado + AAB para Play Store.
       - name: Compilar release firmado
         if: env.KEYSTORE_BASE64 != ''
         run: |
+          if [ "$IS_RELEASE" = "true" ]; then export VERSION_NAME="${GITHUB_REF_NAME#v}"; fi
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           export KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
           gradle assembleRelease bundleRelease --no-daemon
@@ -44,3 +57,41 @@ jobs:
           path: |
             app/build/outputs/apk/**/*.apk
             app/build/outputs/bundle/**/*.aab
+
+      # ---- Publicación: APK + version.json en GitHub Releases ----
+      - name: Preparar archivos de la publicación
+        if: env.IS_RELEASE == 'true'
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/TuningFlotante.apk
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          apk = open("dist/TuningFlotante.apk", "rb").read()
+          notes = "Mejoras y correcciones."
+          if os.path.exists("release-notes.txt"):
+              notes = open("release-notes.txt", encoding="utf-8").read().strip() or notes
+          mandatory = bool(re.search(r"^\s*\[obligatoria\]", notes, re.I | re.M))
+          notes = re.sub(r"^\s*\[obligatoria\]\s*\n?", "", notes, flags=re.I | re.M)
+          data = {
+              "versionCode": int(os.environ["GITHUB_RUN_NUMBER"]),
+              "versionName": tag.lstrip("v"),
+              "downloadUrl": f"https://github.com/{repo}/releases/download/{tag}/TuningFlotante.apk",
+              "mandatory": mandatory,
+              "sha256": hashlib.sha256(apk).hexdigest(),
+              "changelog": [l.strip().lstrip("-•* ").strip() for l in notes.splitlines() if l.strip()],
+          }
+          json.dump(data, open("dist/version.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          print(json.dumps(data, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Publicar Release
+        if: env.IS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/TuningFlotante.apk dist/version.json \
+            --title "Tuning Flotante ${GITHUB_REF_NAME#v}" \
+            --notes-file <(python3 -c "import json;print('\\n'.join('- '+x for x in json.load(open('dist/version.json',encoding='utf-8'))['changelog']))") \
+            --latest
