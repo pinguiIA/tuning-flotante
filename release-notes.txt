@@ -1,4 +1,4 @@
-Nuevo modo "solo imagen": muestra la imagen sin marco ni ventana
+Modo "solo imagen": muestra la imagen sin marco ni ventana
 Control de zoom de 1x a 5x y mover la imagen con el dedo
-Aviso con notificación cuando hay una versión nueva
+Aviso con notificación más rápido: se revisa cada 25 minutos
 La opacidad se recuerda al volver a abrir la app

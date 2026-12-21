@@ -12,15 +12,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 
-/** Avisos de actualización: revisa cada ~12 h en segundo plano y notifica si hay versión nueva. */
+/** Avisos de actualización: revisa cada ~25 min en segundo plano y notifica si hay versión nueva. */
 object UpdateNotifier {
     const val EXTRA_OPEN_UPDATE = "open_update"
-    private const val JOB_ID = 4101
+    private const val JOB_ID = 4104           // revisión periódica (cada 25 min)
+    private val OLD_JOB_IDS = intArrayOf(4101, 4102, 4103)   // versiones anteriores
     private const val NOTIF_ID = 2
     private const val CHANNEL = "updates"
 
     fun schedule(ctx: Context) {
         val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+        OLD_JOB_IDS.forEach { js.cancel(it) }
         if (!Prefs.updateNotify(ctx) || Updater.installedFromPlay(ctx)) {
             js.cancel(JOB_ID)
             return
@@ -29,7 +31,7 @@ object UpdateNotifier {
         val job = JobInfo.Builder(JOB_ID, ComponentName(ctx, UpdateJobService::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setPersisted(true)
-            .setPeriodic(12L * 60 * 60 * 1000)
+            .setPeriodic(25L * 60 * 1000)
             .build()
         try {
             js.schedule(job)
@@ -38,7 +40,9 @@ object UpdateNotifier {
     }
 
     fun cancel(ctx: Context) {
-        (ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler).cancel(JOB_ID)
+        val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+        js.cancel(JOB_ID)
+        OLD_JOB_IDS.forEach { js.cancel(it) }
     }
 
     fun clearNotification(ctx: Context) {
