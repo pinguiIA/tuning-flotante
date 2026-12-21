@@ -24,8 +24,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.text.InputType
 import android.animation.ValueAnimator
-import android.transition.ChangeImageTransform
-import android.transition.TransitionManager
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -95,7 +93,11 @@ class OverlayService : Service() {
     private var inputField: EditText? = null
     private var resizeHandle: TextView? = null
     private var lockIcon: IconView? = null
-    private var fitIcon: IconView? = null
+    private var zoom = 1f
+    private var panX = 0f
+    private var panY = 0f
+    private var zoomSeek: SeekBar? = null
+    private var zoomLabel: TextView? = null
     private var opacityLabel: TextView? = null
     private var opacitySeek: SeekBar? = null
     private var locked = false
@@ -414,7 +416,6 @@ class OverlayService : Service() {
         val moveBtn = barBtn(IconKind.MOVE, p.sub, null)
         val linkBtn = barBtn(IconKind.LINK) { toggleInput() }
         val galBtn = barBtn(IconKind.GALLERY) { pickImage() }
-        val fitBtn = barBtn(if (fill) IconKind.FILL else IconKind.FIT) { toggleFit() }
         val lockBtn = barBtn(if (locked) IconKind.LOCK_CLOSED else IconKind.LOCK_OPEN) { toggleLock() }
         val minBtn = barBtn(IconKind.MINIMIZE) { showBubble() }
         val closeBtn = barBtn(IconKind.CLOSE, p.accent2) { stopSelf() }
@@ -422,7 +423,6 @@ class OverlayService : Service() {
         bar.addView(moveBtn)
         bar.addView(linkBtn)
         bar.addView(galBtn)
-        bar.addView(fitBtn)
         bar.addView(lockBtn)
         bar.addView(minBtn)
         bar.addView(closeBtn)
@@ -499,61 +499,137 @@ class OverlayService : Service() {
             LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(6) })
         content.addView(row, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
 
-        // ---- Fila inferior: opacidad + esquina ----
+        // ---- Filas inferiores: zoom y opacidad (mismo estilo) + esquina ----
         val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(p.surface2)
-            setPadding(dp(10), 0, 0, 0)
         }
-        bottom.addView(label("Opacidad", 11f, p.sub))
-        val initial = Prefs.initialOpacity(this)
-        val pct = label("$initial%", 12f, p.accent, true).apply {
-            gravity = Gravity.CENTER
-            minWidth = dp(42)
-            setPadding(dp(4), 0, dp(4), 0)
+        fun sliderRow(name: String, valueText: String): Triple<LinearLayout, SeekBar, TextView> {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), 0, 0, 0)
+            }
+            r.addView(label(name, 11f, p.sub).apply { minWidth = dp(54) })
+            val sb = SeekBar(this).apply {
+                progressTintList = ColorStateList.valueOf(p.accent)
+                thumbTintList = ColorStateList.valueOf(p.accent2)
+            }
+            val v = label(valueText, 12f, p.accent, true).apply {
+                gravity = Gravity.CENTER
+                minWidth = dp(42)
+                setPadding(dp(4), 0, dp(4), 0)
+            }
+            r.addView(sb, LinearLayout.LayoutParams(0, dp(30), 1f))
+            r.addView(v, LinearLayout.LayoutParams(WRAP, dp(30)))
+            return Triple(r, sb, v)
         }
-        val seek = SeekBar(this).apply {
-            max = OPACITY_MAX - OPACITY_MIN
-            progress = initial - OPACITY_MIN
-            progressTintList = ColorStateList.valueOf(p.accent)
-            thumbTintList = ColorStateList.valueOf(p.accent2)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
-                    val percent = OPACITY_MIN + v
-                    // Solo la imagen cambia: la barra y los botones siguen visibles.
-                    img.alpha = percent / 100f
-                    pct.text = "$percent%"
-                }
-
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        }
-        img.alpha = initial / 100f
-        // Tocar el porcentaje vuelve a 100% con una animación suave
-        pct.setOnClickListener {
-            haptic(it)
-            val from = seek.progress
-            ValueAnimator.ofInt(from, seek.max).apply {
+        fun animateTo(sb: SeekBar, target: Int, onEnd: (() -> Unit)? = null) {
+            ValueAnimator.ofInt(sb.progress, target).apply {
                 duration = 250
-                addUpdateListener { a -> seek.progress = a.animatedValue as Int }
+                addUpdateListener { a -> sb.progress = a.animatedValue as Int }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        onEnd?.invoke()
+                    }
+                })
                 start()
             }
         }
-        bottom.addView(seek, LinearLayout.LayoutParams(0, dp(34), 1f))
-        bottom.addView(pct, LinearLayout.LayoutParams(WRAP, dp(34)))
+
+        // Zoom: 1x (tamaño original) hasta 5x
+        val (zRow, zSeek, zText) = sliderRow("Zoom", "1.0x")
+        zSeek.max = ZoomMath.STEPS
+        zSeek.progress = 0
+        zSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
+                setZoom(ZoomMath.scaleFor(v))
+            }
+
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        zRow.addView(View(this), LinearLayout.LayoutParams(dp(40), dp(30)))   // alinea con la esquina
+        zText.setOnClickListener { haptic(it); animateTo(zSeek, 0) }          // tocar = volver a 1x
+
+        // Opacidad: 5% a 100% (solo afecta a la imagen)
+        val initial = Prefs.initialOpacity(this)
+        val (oRow, seek, pct) = sliderRow("Opacidad", "$initial%")
+        seek.max = OPACITY_MAX - OPACITY_MIN
+        seek.progress = initial - OPACITY_MIN
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
+                val percent = OPACITY_MIN + v
+                // Solo la imagen cambia: la barra y los botones siguen visibles.
+                img.alpha = percent / 100f
+                pct.text = "$percent%"
+            }
+
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {
+                // Se recuerda la última opacidad elegida para la próxima vez
+                Prefs.setInitialOpacity(this@OverlayService, OPACITY_MIN + (s?.progress ?: 0))
+            }
+        })
+        img.alpha = initial / 100f
+        pct.setOnClickListener {
+            haptic(it)
+            animateTo(seek, seek.max) {
+                Prefs.setInitialOpacity(this@OverlayService, OPACITY_MAX)
+            }
+        }
         val handle = TextView(this).apply {
             text = "◢"
             textSize = 20f
             gravity = Gravity.CENTER
             setTextColor(p.accent)
         }
-        bottom.addView(handle, LinearLayout.LayoutParams(dp(40), dp(34)))
+        oRow.addView(handle, LinearLayout.LayoutParams(dp(40), dp(30)))
+        bottom.addView(zRow, LinearLayout.LayoutParams(MATCH, dp(30)))
+        bottom.addView(oRow, LinearLayout.LayoutParams(MATCH, dp(30)))
 
         root.addView(bar, LinearLayout.LayoutParams(MATCH, dp(38)))
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        root.addView(bottom, LinearLayout.LayoutParams(MATCH, dp(34)))
+        root.addView(bottom, LinearLayout.LayoutParams(MATCH, dp(60)))
+
+        // Mover la imagen con el dedo cuando está ampliada (la ventana no cambia de tamaño ni de sitio).
+        // Sin zoom, este listener no toma el toque y la ventana se arrastra como siempre.
+        img.setOnTouchListener(object : View.OnTouchListener {
+            var sx = 0f
+            var sy = 0f
+            var px0 = 0f
+            var py0 = 0f
+            var panning = false
+
+            override fun onTouch(v: View, e: MotionEvent): Boolean {
+                when (e.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (!ZoomMath.isZoomed(zoom)) return false
+                        panning = true
+                        sx = e.rawX
+                        sy = e.rawY
+                        px0 = panX
+                        py0 = panY
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!panning) return false
+                        panX = px0 + (e.rawX - sx)
+                        panY = py0 + (e.rawY - sy)
+                        applyZoomPan()
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val was = panning
+                        panning = false
+                        return was
+                    }
+                }
+                return false
+            }
+        })
+        // Si la ventana cambia de tamaño, el movimiento se vuelve a ajustar a los límites
+        img.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyZoomPan() }
 
         val params = makeParams(w, h, false).apply {
             x = dp(24).coerceAtMost(maxOf(0, screenW() - w))
@@ -574,9 +650,10 @@ class OverlayService : Service() {
         inputField = field
         resizeHandle = handle
         lockIcon = lockBtn
-        fitIcon = fitBtn
         opacityLabel = pct
         opacitySeek = seek
+        zoomSeek = zSeek
+        zoomLabel = zText
 
         applyBackground()
         applyLockState(animate = false)
@@ -608,17 +685,43 @@ class OverlayService : Service() {
         toast(if (locked) "Ventana bloqueada" else "Ventana desbloqueada")
     }
 
-    private fun toggleFit() {
-        fill = !fill
-        fitIcon?.kind = if (fill) IconKind.FILL else IconKind.FIT
-        val c = contentView
-        val img = imageView
-        if (c != null && img != null) {
-            TransitionManager.beginDelayedTransition(c, ChangeImageTransform().setDuration(240))
-            img.scaleType =
-                if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+    /** Cambia el zoom de la imagen (solo la imagen, nunca la ventana). */
+    private fun setZoom(scale: Float) {
+        zoom = scale
+        zoomLabel?.text = String.format(java.util.Locale.US, "%.1fx", scale)
+        // Al volver a 1x la imagen regresa sola al centro y ya no se puede mover
+        if (!ZoomMath.isZoomed(scale)) {
+            panX = 0f
+            panY = 0f
         }
-        toast(if (fill) "Imagen: llenar la ventana" else "Imagen: completa")
+        applyZoomPan()
+    }
+
+    /** Aplica zoom y desplazamiento, sin salirse de los límites. */
+    private fun applyZoomPan() {
+        val img = imageView ?: return
+        val bmp = currentBitmap
+        if (!ZoomMath.isZoomed(zoom) || bmp == null) {
+            panX = 0f
+            panY = 0f
+        } else {
+            val disp = ZoomMath.displayedSize(bmp.width, bmp.height, img.width, img.height, fill)
+            val lim = ZoomMath.maxPan(disp[0], disp[1], img.width, img.height, zoom)
+            panX = ZoomMath.clamp(panX, lim[0])
+            panY = ZoomMath.clamp(panY, lim[1])
+        }
+        img.pivotX = img.width / 2f
+        img.pivotY = img.height / 2f
+        img.scaleX = zoom
+        img.scaleY = zoom
+        img.translationX = panX
+        img.translationY = panY
+    }
+
+    /** Vuelve a 1x y al centro (p. ej. al cargar otra imagen). */
+    private fun resetZoom() {
+        zoomSeek?.progress = 0
+        setZoom(1f)
     }
 
     private fun pop(v: View) {
@@ -690,7 +793,7 @@ class OverlayService : Service() {
 
     private fun attachResize(handle: View, params: WindowManager.LayoutParams, target: View) {
         val minW = dp(220)
-        val minH = dp(200)
+        val minH = dp(230)
         handle.setOnTouchListener(object : View.OnTouchListener {
             var sx = 0f
             var sy = 0f
@@ -925,6 +1028,7 @@ class OverlayService : Service() {
         imageView?.setImageBitmap(bmp)
         hintView?.visibility = View.GONE
         applyBackground()
+        resetZoom()
     }
 
     private fun decodeSampled(bytes: ByteArray): Bitmap? {

@@ -657,6 +657,31 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) }
                 )
             }
+            // Notificaciones: la ventana funciona sin ellas, pero la notificación del servicio no se vería
+            if (Build.VERSION.SDK_INT >= 33) {
+                val notif = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                perm.addView(
+                    label(
+                        if (notif) "✓ Notificaciones: activas" else "! Notificaciones: desactivadas (la ventana funciona igual)",
+                        14f, if (notif) p.accent else p.accent2, true
+                    ).apply { setPadding(0, dp(8), 0, 0) }
+                )
+                if (!notif) {
+                    perm.addView(
+                        ghostButton("Abrir ajustes de notificaciones", p) {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                )
+                            } catch (_: Exception) {
+                                Toast.makeText(this, "No se pudo abrir los ajustes", Toast.LENGTH_SHORT).show()
+                            }
+                        }.apply { pressFeedback() },
+                        LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) }
+                    )
+                }
+            }
             body.addView(perm)
 
             // ---- Actualizaciones ----
@@ -777,7 +802,7 @@ class MainActivity : Activity() {
                 "Pega un enlace directo a una imagen (botón de enlace) o elige una de tu galería.",
                 "Mueve la ventana arrastrándola y cambia el tamaño con la esquina ◢.",
                 "Con el control de opacidad (5% a 100%) puedes ver el auto del juego a través de la imagen. Toca el porcentaje para volver a 100%.",
-                "El candado cerrado bloquea mover y cambiar el tamaño. El cuadrado alterna entre imagen completa y llenar la ventana.",
+                "Con el control de Zoom (1x a 5x) amplías la imagen y la mueves con el dedo. Al volver a 1x se centra sola. El candado cerrado bloquea mover y cambiar el tamaño de la ventana.",
                 "El guion minimiza la ventana al círculo y la X la cierra (y apaga el interruptor).",
                 "Para abrirla otra vez, vuelve a la app y activa el interruptor."
             )
