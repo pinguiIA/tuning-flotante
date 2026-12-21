@@ -93,6 +93,15 @@ class OverlayService : Service() {
     private var inputField: EditText? = null
     private var resizeHandle: TextView? = null
     private var lockIcon: IconView? = null
+    private var cleanMode = false
+    private var barView: LinearLayout? = null
+    private var bottomView: LinearLayout? = null
+    private var cleanBtn: IconView? = null
+    private var exitCleanBtn: IconView? = null
+    private var savedW = 0
+    private var savedH = 0
+    private var savedX = 0
+    private var savedY = 0
     private var zoom = 1f
     private var panX = 0f
     private var panY = 0f
@@ -416,6 +425,8 @@ class OverlayService : Service() {
         val moveBtn = barBtn(IconKind.MOVE, p.sub, null)
         val linkBtn = barBtn(IconKind.LINK) { toggleInput() }
         val galBtn = barBtn(IconKind.GALLERY) { pickImage() }
+        val cleanB = barBtn(IconKind.CLEAN) { enterClean() }
+        cleanB.alpha = if (currentBitmap == null) 0.35f else 1f
         val lockBtn = barBtn(if (locked) IconKind.LOCK_CLOSED else IconKind.LOCK_OPEN) { toggleLock() }
         val minBtn = barBtn(IconKind.MINIMIZE) { showBubble() }
         val closeBtn = barBtn(IconKind.CLOSE, p.accent2) { stopSelf() }
@@ -423,6 +434,7 @@ class OverlayService : Service() {
         bar.addView(moveBtn)
         bar.addView(linkBtn)
         bar.addView(galBtn)
+        bar.addView(cleanB)
         bar.addView(lockBtn)
         bar.addView(minBtn)
         bar.addView(closeBtn)
@@ -451,6 +463,21 @@ class OverlayService : Service() {
             visibility = View.GONE
         }
         content.addView(loading, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
+
+        // Botón pequeño y discreto para salir del modo "solo imagen"
+        val exitClean = IconView(this, IconKind.CLEAN, 0xFFFFFFFF.toInt()).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x99000000.toInt())
+            }
+            alpha = 0.5f
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { haptic(it); exitClean() }
+        }
+        content.addView(exitClean, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP or Gravity.END).apply {
+            setMargins(0, dp(4), dp(4), 0)
+        })
 
         // Fila para pegar el enlace
         val row = LinearLayout(this).apply {
@@ -654,6 +681,10 @@ class OverlayService : Service() {
         opacitySeek = seek
         zoomSeek = zSeek
         zoomLabel = zText
+        barView = bar
+        bottomView = bottom
+        cleanBtn = cleanB
+        exitCleanBtn = exitClean
 
         applyBackground()
         applyLockState(animate = false)
@@ -683,6 +714,77 @@ class OverlayService : Service() {
         locked = !locked
         applyLockState(animate = true)
         toast(if (locked) "Ventana bloqueada" else "Ventana desbloqueada")
+    }
+
+    /**
+     * Modo "solo imagen": se oculta la barra, el borde y los controles, y la ventana se ajusta
+     * al tamaño de la imagen (así no tapa toques del juego en espacios vacíos).
+     * Sin imagen cargada no hace nada.
+     */
+    private fun enterClean() {
+        val bmp = currentBitmap
+        val root = windowView
+        val p = windowParams
+        val c = contentView
+        if (bmp == null) {
+            toast("Primero sube una imagen para usar este modo")
+            return
+        }
+        if (cleanMode || root == null || p == null || c == null || !windowAttached) return
+        hideInput()
+        savedW = p.width
+        savedH = p.height
+        savedX = p.x
+        savedY = p.y
+        val cw = c.width
+        val ch = c.height
+        val disp = ZoomMath.displayedSize(bmp.width, bmp.height, cw, ch, false)
+        val nw = maxOf(dp(48), disp[0].toInt()).coerceAtMost(screenW())
+        val nh = maxOf(dp(48), disp[1].toInt()).coerceAtMost(screenH())
+        val ox = root.paddingLeft + (cw - nw) / 2
+        val oy = root.paddingTop + (barView?.height ?: 0) + (ch - nh) / 2
+
+        barView?.visibility = View.GONE
+        bottomView?.visibility = View.GONE
+        root.setPadding(0, 0, 0, 0)
+        root.background = roundRect(0x00000000, 0f)
+        root.clipToOutline = false
+        imageView?.scaleType = ImageView.ScaleType.FIT_CENTER
+        p.width = nw
+        p.height = nh
+        p.x = (p.x + ox).coerceIn(0, maxOf(0, screenW() - nw))
+        p.y = (p.y + oy).coerceIn(0, maxOf(0, screenH() - nh))
+        exitCleanBtn?.visibility = View.VISIBLE
+        cleanMode = true
+        try {
+            wm.updateViewLayout(root, p)
+        } catch (_: Exception) {
+        }
+        toast("Modo solo imagen. Toca el botón de la esquina para volver")
+    }
+
+    private fun exitClean() {
+        val root = windowView
+        val p = windowParams
+        if (!cleanMode || root == null || p == null) return
+        cleanMode = false
+        barView?.visibility = View.VISIBLE
+        bottomView?.visibility = View.VISIBLE
+        root.setPadding(dp(2), dp(2), dp(2), dp(2))
+        root.background = roundRect(0x00000000, dp(16).toFloat(), pal.accent, dp(2))
+        root.clipToOutline = true
+        imageView?.scaleType =
+            if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+        exitCleanBtn?.visibility = View.GONE
+        p.width = savedW
+        p.height = savedH
+        p.x = p.x.coerceIn(0, maxOf(0, screenW() - savedW))
+        p.y = p.y.coerceIn(0, maxOf(0, screenH() - savedH))
+        try {
+            wm.updateViewLayout(root, p)
+        } catch (_: Exception) {
+        }
+        applyZoomPan()
     }
 
     /** Cambia el zoom de la imagen (solo la imagen, nunca la ventana). */
@@ -1029,6 +1131,7 @@ class OverlayService : Service() {
         hintView?.visibility = View.GONE
         applyBackground()
         resetZoom()
+        cleanBtn?.animate()?.alpha(1f)?.setDuration(200)?.start()
     }
 
     private fun decodeSampled(bytes: ByteArray): Bitmap? {

@@ -836,6 +836,7 @@ class MainActivity : Activity() {
                 "Mueve la ventana arrastrándola y cambia el tamaño con la esquina ◢.",
                 "Con el control de opacidad (5% a 100%) puedes ver el auto del juego a través de la imagen. Toca el porcentaje para volver a 100%.",
                 "Con el control de Zoom (1x a 5x) amplías la imagen y la mueves con el dedo. Al volver a 1x se centra sola. El candado cerrado bloquea mover y cambiar el tamaño de la ventana.",
+                "El botón de las cuatro esquinas deja solo la imagen, sin marco ni ventana (necesita una imagen cargada). Para volver, toca el botón pequeño de la esquina.",
                 "El guion minimiza la ventana al círculo y la X la cierra (y apaga el interruptor).",
                 "Para abrirla otra vez, vuelve a la app y activa el interruptor."
             )

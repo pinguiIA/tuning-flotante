@@ -8,7 +8,7 @@ import android.graphics.RectF
 import android.view.View
 
 /** Íconos dibujados con Canvas: no dependen de emojis ni de archivos. */
-enum class IconKind { MOVE, LINK, GALLERY, FIT, FILL, LOCK_CLOSED, LOCK_OPEN, MINIMIZE, CLOSE }
+enum class IconKind { MOVE, LINK, GALLERY, FIT, FILL, LOCK_CLOSED, LOCK_OPEN, MINIMIZE, CLOSE, CLEAN }
 
 class IconView(context: Context, kind: IconKind, private var color: Int) : View(context) {
 
@@ -108,6 +108,16 @@ class IconView(context: Context, kind: IconKind, private var color: Int) : View(
                 // ojo de la cerradura
                 paint.color = 0xFF0A0B14.toInt()
                 canvas.drawCircle(cx, bodyTop + (b - bodyTop) * 0.45f, u * 0.07f, paint)
+            }
+            IconKind.CLEAN -> {
+                // cuatro esquinas: "solo la imagen, sin marco"
+                val a = u * 0.30f
+                canvas.drawLine(l, t, l + a, t, paint); canvas.drawLine(l, t, l, t + a, paint)
+                canvas.drawLine(r, t, r - a, t, paint); canvas.drawLine(r, t, r, t + a, paint)
+                canvas.drawLine(l, b, l + a, b, paint); canvas.drawLine(l, b, l, b - a, paint)
+                canvas.drawLine(r, b, r - a, b, paint); canvas.drawLine(r, b, r, b - a, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy, u * 0.09f, paint)
             }
             IconKind.MINIMIZE -> canvas.drawLine(l, cy + u * 0.2f, r, cy + u * 0.2f, paint)
             IconKind.CLOSE -> {

@@ -1,5 +1,4 @@
-Nuevo control de zoom de 1x a 5x con deslizador
-Mueve la imagen con el dedo cuando está ampliada
+Nuevo modo "solo imagen": muestra la imagen sin marco ni ventana
+Control de zoom de 1x a 5x y mover la imagen con el dedo
 Aviso con notificación cuando hay una versión nueva
 La opacidad se recuerda al volver a abrir la app
-Mejoras de estabilidad y permisos
