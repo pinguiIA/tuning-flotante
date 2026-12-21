@@ -79,6 +79,22 @@ class MainActivity : Activity() {
             ui.postDelayed({ if (screen == "splash") go("start") }, 1300)
         }
         autoCheckUpdates()
+        UpdateNotifier.schedule(this)
+        handleUpdateIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
+    }
+
+    /** Si la persona tocó la notificación, se muestra el aviso de actualización directamente. */
+    private fun handleUpdateIntent(i: Intent?) {
+        if (i?.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_UPDATE, false) != true) return
+        i.removeExtra(UpdateNotifier.EXTRA_OPEN_UPDATE)
+        UpdateNotifier.clearNotification(this)
+        autoCheckUpdates(force = true)
     }
 
     override fun onDestroy() {
@@ -120,6 +136,7 @@ class MainActivity : Activity() {
     private fun go(name: String) {
         if (name == "howto") screenBeforeHowto = screen
         screen = name
+        if (name == "main") askNotificationPermissionOnce()
         render()
     }
 
@@ -530,8 +547,8 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
 
     /** Al abrir la app: consulta en segundo plano; si falla o está al día, no dice nada. */
-    private fun autoCheckUpdates() {
-        if (checkedThisSession || Updater.installedFromPlay(this)) return
+    private fun autoCheckUpdates(force: Boolean = false) {
+        if ((checkedThisSession && !force) || Updater.installedFromPlay(this)) return
         checkedThisSession = true
         Updater.check(this) { r ->
             if (isFinishing || isDestroyed) return@check
@@ -539,13 +556,22 @@ class MainActivity : Activity() {
                 is CheckResult.Available -> {
                     Prefs.saveLatest(this, r.info.versionName, r.info.changelog)
                     // "Más tarde" se respeta, salvo que sea obligatoria
-                    if (r.info.mandatory || Prefs.laterVersion(this) != r.info.versionCode) {
+                    if (force || r.info.mandatory || Prefs.laterVersion(this) != r.info.versionCode) {
                         showUpdate(r.info)
                     }
                 }
                 is CheckResult.UpToDate -> Prefs.saveLatest(this, r.latestName, r.changelog)
                 is CheckResult.Failed -> {}
             }
+        }
+    }
+
+    /** Se pide una sola vez, para poder avisarte de nuevas versiones. */
+    private fun askNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33 || Prefs.askedNotifPermission(this)) return
+        Prefs.setAskedNotifPermission(this)
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 11)
         }
     }
 
@@ -693,6 +719,12 @@ class MainActivity : Activity() {
                     13f, p.sub
                 ).apply { setPadding(0, dp(8), 0, 0) })
             } else {
+                up.addView(label("Avisarme con una notificación", 13f, p.sub).apply { setPadding(0, dp(10), 0, dp(6)) })
+                up.addView(optionRow(p, listOf("Activado", "Desactivado"), if (Prefs.updateNotify(this)) 0 else 1) {
+                    Prefs.setUpdateNotify(this, it == 0)
+                    if (it == 0) UpdateNotifier.schedule(this) else UpdateNotifier.cancel(this)
+                    render()
+                })
                 val st = label("", 13f, p.sub).apply { setPadding(0, dp(10), 0, 0) }
                 updateStatus = st
                 up.addView(
@@ -734,6 +766,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancelar", null)
             .setPositiveButton("Restablecer") { _, _ ->
                 Prefs.resetSettings(this)
+                UpdateNotifier.schedule(this)
                 Toast.makeText(this, "Configuración restablecida", Toast.LENGTH_SHORT).show()
                 render()
             }

@@ -57,7 +57,7 @@ object Prefs {
     fun resetSettings(c: Context) {
         sp(c).edit()
             .remove("dark").remove("win_size").remove("bubble_size").remove("fill")
-            .remove("opacity0").remove("snap").remove("haptics")
+            .remove("opacity0").remove("snap").remove("haptics").remove("up_notify")
             .apply()
     }
 
@@ -73,5 +73,23 @@ object Prefs {
     fun laterVersion(c: Context): Int = sp(c).getInt("up_later", 0)
     fun setLaterVersion(c: Context, code: Int) {
         sp(c).edit().putInt("up_later", code).apply()
+    }
+
+    // ---- Avisos de actualización (notificación) ----
+    fun updateNotify(c: Context): Boolean = sp(c).getBoolean("up_notify", true)
+    fun setUpdateNotify(c: Context, v: Boolean) {
+        sp(c).edit().putBoolean("up_notify", v).apply()
+    }
+
+    /** versionCode del último aviso ya enviado (para no repetirlo). */
+    fun notifiedVersion(c: Context): Int = sp(c).getInt("up_notified", 0)
+    fun setNotifiedVersion(c: Context, code: Int) {
+        sp(c).edit().putInt("up_notified", code).apply()
+    }
+
+    /** Ya se pidió una vez el permiso de notificaciones. */
+    fun askedNotifPermission(c: Context): Boolean = sp(c).getBoolean("asked_notif", false)
+    fun setAskedNotifPermission(c: Context) {
+        sp(c).edit().putBoolean("asked_notif", true).apply()
     }
 }
