@@ -94,6 +94,8 @@ class OverlayService : Service() {
     private var resizeHandle: TextView? = null
     private var lockIcon: IconView? = null
     private var cleanMode = false
+    private var cleanBitmap: Bitmap? = null     // imagen sin fondo (se calcula una vez)
+    private var cleanTried = false
     private var barView: LinearLayout? = null
     private var bottomView: LinearLayout? = null
     private var cleanBtn: IconView? = null
@@ -732,6 +734,11 @@ class OverlayService : Service() {
         }
         if (cleanMode || root == null || p == null || c == null || !windowAttached) return
         hideInput()
+        // La primera vez se quita el fondo liso de la imagen (en segundo plano) y luego se entra al modo
+        if (!cleanTried) {
+            prepareCutout(bmp) { enterClean() }
+            return
+        }
         savedW = p.width
         savedH = p.height
         savedX = p.x
@@ -750,6 +757,7 @@ class OverlayService : Service() {
         root.background = roundRect(0x00000000, 0f)
         root.clipToOutline = false
         imageView?.scaleType = ImageView.ScaleType.FIT_CENTER
+        imageView?.setImageBitmap(cleanBitmap ?: bmp)
         p.width = nw
         p.height = nh
         p.x = (p.x + ox).coerceIn(0, maxOf(0, screenW() - nw))
@@ -761,6 +769,40 @@ class OverlayService : Service() {
         } catch (_: Exception) {
         }
         toast("Modo solo imagen. Toca el botón de la esquina para volver")
+    }
+
+    /** Quita el fondo liso en segundo plano. Si no hay fondo liso, se usa la imagen tal cual. */
+    private fun prepareCutout(src: Bitmap, then: () -> Unit) {
+        setLoading(true)
+        try {
+            io.execute {
+                var result: Bitmap? = null
+                try {
+                    val w = src.width
+                    val h = src.height
+                    val px = IntArray(w * h)
+                    src.getPixels(px, 0, w, 0, 0, w, h)
+                    if (BgRemover.process(px, w, h)) {
+                        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        out.setPixels(px, 0, w, 0, 0, w, h)
+                        result = out
+                    }
+                } catch (_: Throwable) {
+                    result = null    // sin memoria u otro problema: se muestra la imagen original
+                }
+                val r = result
+                main.post {
+                    if (destroyed || src !== currentBitmap) return@post   // la imagen cambió mientras tanto
+                    setLoading(false)
+                    cleanTried = true
+                    cleanBitmap = r
+                    if (r == null) toast("No se detectó un fondo liso: se muestra la imagen tal cual")
+                    then()
+                }
+            }
+        } catch (_: Exception) {
+            setLoading(false)
+        }
     }
 
     private fun exitClean() {
@@ -776,6 +818,7 @@ class OverlayService : Service() {
         imageView?.scaleType =
             if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         exitCleanBtn?.visibility = View.GONE
+        currentBitmap?.let { imageView?.setImageBitmap(it) }   // vuelve la imagen original
         p.width = savedW
         p.height = savedH
         p.x = p.x.coerceIn(0, maxOf(0, screenW() - savedW))
@@ -1129,6 +1172,8 @@ class OverlayService : Service() {
         currentBitmap = bmp
         imageView?.setImageBitmap(bmp)
         hintView?.visibility = View.GONE
+        cleanBitmap = null
+        cleanTried = false
         applyBackground()
         resetZoom()
         cleanBtn?.animate()?.alpha(1f)?.setDuration(200)?.start()
