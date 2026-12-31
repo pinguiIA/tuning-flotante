@@ -21,6 +21,14 @@ import android.os.Handler
 import android.os.Looper
 import android.animation.ValueAnimator
 import android.widget.FrameLayout
+import android.widget.EditText
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.media.projection.MediaProjectionManager
+import android.text.Editable
+import android.text.TextWatcher
+import java.text.SimpleDateFormat
+import java.util.Locale
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -37,6 +45,13 @@ class MainActivity : Activity() {
         const val CREATOR = "LaSombraRX"
         private var splashShown = false
         private var checkedThisSession = false
+        private var recoveredVoice = false
+        private const val REQ_STORAGE = 53
+        private const val REQ_MIC_SCREEN = 51
+        private const val REQ_MIC_VOICE = 52
+        private const val REQ_MIC_SWITCH = 54
+        private const val REQ_CAPTURE = 61
+        private const val REQ_SAF = 62
     }
 
     private lateinit var root: FrameLayout
@@ -49,6 +64,16 @@ class MainActivity : Activity() {
     private var syncing = false
     private var mainSwitch: Switch? = null
     private var statusLabel: TextView? = null
+    private var libraryVideo = true
+    private var timerLabel: TextView? = null
+    private var recDot: View? = null
+    private var hubWindowSub: TextView? = null
+    private var hubRecSub: TextView? = null
+    private var hubVoiceSub: TextView? = null
+    private var renderedScreenPhase = Phase.IDLE
+    private var renderedVoicePhase = Phase.IDLE
+    private var renderedVoicePending = false
+    private var voiceNameDraft: String? = null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "enabled") runOnUiThread { syncSwitch() }
@@ -81,12 +106,25 @@ class MainActivity : Activity() {
         autoCheckUpdates()
         UpdateNotifier.schedule(this)
         handleUpdateIntent(intent)
+        handleOpenIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleUpdateIntent(intent)
+        handleOpenIntent(intent)
+    }
+
+    /** Las notificaciones de las grabadoras abren directamente su pantalla. */
+    private fun handleOpenIntent(i: Intent?) {
+        val target = i?.getStringExtra(ScreenRecordService.EXTRA_OPEN) ?: return
+        i.removeExtra(ScreenRecordService.EXTRA_OPEN)
+        when (target) {
+            "recorder" -> go("recorder")
+            "voice" -> go("voice")
+            "library_video" -> { libraryVideo = true; go("library") }
+        }
     }
 
     /** Si la persona tocó la notificación, se muestra el aviso de actualización directamente. */
@@ -113,18 +151,22 @@ class MainActivity : Activity() {
         }
         if (screen == "settings") render() else syncSwitch()
         updateDialog?.onResume()
+        ui.removeCallbacks(ticker)
+        ui.post(ticker)
     }
 
     override fun onPause() {
         super.onPause()
+        ui.removeCallbacks(ticker)
         Prefs.sp(this).unregisterOnSharedPreferenceChangeListener(prefListener)
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
         when (screen) {
-            "settings", "gift" -> go("main")
-            "howto" -> go(if (screenBeforeHowto == "main") "main" else "start")
+            "settings", "gift", "window", "recorder", "voice" -> go("main")
+            "library" -> go(if (libraryVideo) "recorder" else "voice")
+            "howto" -> go(if (screenBeforeHowto == "main" || screenBeforeHowto == "window") screenBeforeHowto else "start")
             else -> super.onBackPressed()
         }
     }
@@ -137,18 +179,18 @@ class MainActivity : Activity() {
         if (name == "howto") screenBeforeHowto = screen
         screen = name
         if (name == "main") askNotificationPermissionOnce()
-        render()
+        render(animate = true)
     }
 
     @Suppress("DEPRECATION")
-    private fun render() {
+    private fun render(animate: Boolean = false) {
         val p = Pal.get(this)
         root.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(p.bg, if (p.light) 0xFFE4E9FA.toInt() else 0xFF150F33.toInt())
+            intArrayOf(p.bg, if (p.light) 0xFFE4E9FA.toInt() else 0xFF120A38.toInt())
         )
         window.statusBarColor = p.bg
-        window.navigationBarColor = if (p.light) 0xFFE4E9FA.toInt() else 0xFF150F33.toInt()
+        window.navigationBarColor = if (p.light) 0xFFE4E9FA.toInt() else 0xFF120A38.toInt()
         if (Build.VERSION.SDK_INT >= 30) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -163,12 +205,38 @@ class MainActivity : Activity() {
         val v = when (screen) {
             "splash" -> splashScreen(p)
             "main" -> mainScreen(p)
+            "window" -> windowScreen(p)
+            "recorder" -> recorderScreen(p)
+            "voice" -> voiceScreen(p)
+            "library" -> libraryScreen(p)
             "settings" -> settingsScreen(p)
             "gift" -> giftScreen(p)
             "howto" -> howtoScreen(p)
             else -> startScreen(p)
         }
+        snapFonts(v)
         root.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (animate) {
+            v.alpha = 0f
+            v.translationX = dp(24).toFloat()
+            v.animate().alpha(1f).translationX(0f).setDuration(220)
+                .setInterpolator(DecelerateInterpolator()).start()
+        }
+    }
+
+    /** Solo 4 tamaños de letra en toda la app: 12 (detalle), 14 (texto), 18 (título), 28 (grande). */
+    @Suppress("DEPRECATION")
+    private fun snapFonts(v: View) {
+        if (v is TextView) {
+            val sp = v.textSize / resources.displayMetrics.scaledDensity
+            v.textSize = when {
+                sp < 13.5f -> 12f
+                sp < 15.5f -> 14f
+                sp < 24f -> 18f
+                else -> 28f
+            }
+        }
+        if (v is ViewGroup) for (i in 0 until v.childCount) snapFonts(v.getChildAt(i))
     }
 
     // ------------------------------------------------------------------
@@ -351,7 +419,7 @@ class MainActivity : Activity() {
     // Pantalla principal: centro de control
     // ------------------------------------------------------------------
 
-    private fun mainScreen(p: Palette): View {
+    private fun windowScreen(p: Palette): View {
         val outer = column()
         val col = column().apply { setPadding(dp(20), dp(12), dp(20), dp(20)) }
 
@@ -360,12 +428,15 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        top.addView(logoView(52), LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginEnd = dp(12) })
+        top.addView(label("←", 26f, p.accent, true).apply {
+            setPadding(dp(4), dp(4), dp(16), dp(4))
+            setOnClickListener { go("main") }
+            pressFeedback()
+        })
         val names = column()
-        names.addView(label("Tuning Flotante", 21f, p.text, true))
+        names.addView(label("Ventana flotante", 18f, p.text, true))
         names.addView(label("Tu referencia, siempre a la vista", 12f, p.sub))
         top.addView(names, LinearLayout.LayoutParams(0, WRAP, 1f))
-        top.addView(circleBtn(p, "🎁") { go("gift") })
         top.addView(circleBtn(p, "⚙") { go("settings") })
         col.addView(top)
 
@@ -708,6 +779,21 @@ class MainActivity : Activity() {
                     )
                 }
             }
+            val micOk = hasMic()
+            perm.addView(
+                label(
+                    if (micOk) "✓ Micrófono: permitido" else "! Micrófono: sin permiso (hace falta para grabar voz)",
+                    14f, if (micOk) p.accent else p.accent2, true
+                ).apply { setPadding(0, dp(8), 0, 0) }
+            )
+            if (!micOk) {
+                perm.addView(
+                    ghostButton("Permitir micrófono", p) {
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_SWITCH)
+                    }.apply { pressFeedback() },
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) }
+                )
+            }
             body.addView(perm)
 
             // ---- Actualizaciones ----
@@ -771,6 +857,574 @@ class MainActivity : Activity() {
                 render()
             }
             .show()
+    }
+
+    // ------------------------------------------------------------------
+    // Menú principal: las cuatro herramientas
+    // ------------------------------------------------------------------
+
+    private fun toolCard(p: Palette, emoji: String, title: String, sub: String, onClick: () -> Unit): Pair<View, TextView> {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = glassBg(p, dp(20).toFloat(), dp(1), strong = true)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            isClickable = true
+            setOnClickListener { onClick() }
+            pressFeedback()
+        }
+        val badge = TextView(this).apply {
+            text = emoji
+            textSize = 28f
+            gravity = Gravity.CENTER
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(withAlpha(p.accent, 0x55), withAlpha(p.accent2, 0x55))
+            ).apply { shape = GradientDrawable.OVAL; setStroke(dp(1), withAlpha(p.accent, 0x99)) }
+        }
+        row.addView(badge, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(16) })
+        val texts = column()
+        texts.addView(label(title, 18f, p.text, true))
+        val subL = label(sub, 12f, p.sub).apply { setPadding(0, dp(4), 0, 0) }
+        texts.addView(subL)
+        row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(label("›", 28f, p.accent, true))
+        return Pair(row, subL)
+    }
+
+    private fun mainScreen(p: Palette): View {
+        val outer = column()
+        val col = column().apply { setPadding(dp(16), dp(16), dp(16), dp(24)) }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(logoView(48), LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(16) })
+        val names = column()
+        names.addView(label("Tuning Flotante", 18f, p.text, true))
+        names.addView(label("Tus herramientas", 12f, p.sub))
+        top.addView(names, LinearLayout.LayoutParams(0, WRAP, 1f))
+        top.addView(circleBtn(p, "🎁") { go("gift") })
+        col.addView(top)
+
+        fun add(v: View) = col.addView(v, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(16) })
+        val a = toolCard(p, "🖼", "Ventana flotante", "") { go("window") }
+        val b = toolCard(p, "🎥", "Grabador de pantalla", "") { go("recorder") }
+        val c = toolCard(p, "🎙", "Grabadora de voz", "") { go("voice") }
+        val d = toolCard(p, "⚙", "Configuración", "Tema, tamaños, permisos y actualizaciones") { go("settings") }
+        add(a.first); add(b.first); add(c.first); add(d.first)
+        hubWindowSub = a.second; hubRecSub = b.second; hubVoiceSub = c.second
+
+        val links = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun link(t: String, to: String) {
+            links.addView(TextView(this).apply {
+                text = t; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+                setTextColor(p.accent); setPadding(dp(8), dp(16), dp(8), dp(16))
+                background = glassBg(p, dp(16).toFloat(), dp(1))
+                setOnClickListener { go(to) }; pressFeedback()
+            }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (links.childCount > 0) marginStart = dp(8) })
+        }
+        link("Cómo usar", "howto")
+        link("Comunidad", "gift")
+        add(links)
+
+        val sv = ScrollView(this)
+        sv.addView(col)
+        outer.addView(sv, LinearLayout.LayoutParams(MATCH, MATCH))
+        refreshHub()
+        staggerIn(col)
+        return outer
+    }
+
+    private fun refreshHub() {
+        hubWindowSub?.text = if (Prefs.enabled(this)) "● Activa ahora" else "Muestra tu imagen sobre cualquier app"
+        hubRecSub?.text = when (RecorderState.screenPhase) {
+            Phase.RECORDING -> "● Grabando  " + RecMath.formatTime(RecorderState.screenClock.elapsed())
+            Phase.PAUSED -> "En pausa  " + RecMath.formatTime(RecorderState.screenClock.elapsed())
+            else -> "Graba lo que pasa en tu pantalla"
+        }
+        hubVoiceSub?.text = when (RecorderState.voicePhase) {
+            Phase.RECORDING -> "● Grabando  " + RecMath.formatTime(RecorderState.voiceClock.elapsed())
+            Phase.PAUSED -> "En pausa  " + RecMath.formatTime(RecorderState.voiceClock.elapsed())
+            else -> if (RecorderState.voicePending != null) "Tienes una grabación sin guardar" else "Graba tu voz con un micrófono"
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Reloj de la pantalla (mensajes y cambios de estado)
+    // ------------------------------------------------------------------
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            tickUi()
+            ui.postDelayed(this, 250)
+        }
+    }
+
+    private fun tickUi() {
+        RecorderState.takeMessage()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+        when (screen) {
+            "recorder" -> {
+                if (renderedScreenPhase != RecorderState.screenPhase) { render(); return }
+                timerLabel?.text = RecMath.formatTime(RecorderState.screenClock.elapsed())
+                pulseDot(RecorderState.screenPhase)
+            }
+            "voice" -> {
+                if (renderedVoicePhase != RecorderState.voicePhase ||
+                    renderedVoicePending != (RecorderState.voicePending != null)
+                ) { render(); return }
+                timerLabel?.text = RecMath.formatTime(RecorderState.voiceClock.elapsed())
+                pulseDot(RecorderState.voicePhase)
+            }
+            "main" -> refreshHub()
+        }
+    }
+
+    private fun pulseDot(phase: Phase) {
+        val d = recDot ?: return
+        d.alpha = if (phase == Phase.RECORDING && (System.currentTimeMillis() / 500) % 2 == 0L) 0.3f else 1f
+    }
+
+    // ------------------------------------------------------------------
+    // Piezas comunes de las grabadoras
+    // ------------------------------------------------------------------
+
+    private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun statusDot(p: Palette, phase: Phase): View = View(this).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(when (phase) { Phase.RECORDING -> 0xFFFF3B5C.toInt(); Phase.PAUSED -> 0xFFFFB020.toInt(); else -> p.stroke })
+        }
+    }
+
+    private fun controlRow(p: Palette, first: View, second: View?): View {
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        r.addView(first, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (second != null) r.addView(second, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8) })
+        return r
+    }
+
+    private fun optionBlock(p: Palette, c: LinearLayout, title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        c.addView(label(title, 14f, p.sub).apply { setPadding(0, dp(8), 0, dp(8)) })
+        c.addView(optionRow(p, options, selected, onPick))
+    }
+
+    private fun smallBtn(p: Palette, text: String, color: Int, onClick: () -> Unit): TextView = TextView(this).apply {
+        this.text = text; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+        setTextColor(color); setPadding(dp(4), dp(12), dp(4), dp(12))
+        background = roundRect(0x00000000, dp(12).toFloat(), color, dp(1))
+        setOnClickListener { onClick() }; pressFeedback()
+    }
+
+    private fun showMicDeniedHelp() {
+        if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            AlertDialog.Builder(this)
+                .setTitle("Micrófono bloqueado")
+                .setMessage("Para usar el micrófono tienes que permitirlo en los ajustes de la app.")
+                .setNegativeButton("Ahora no", null)
+                .setPositiveButton("Abrir ajustes") { _, _ ->
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                        )
+                    } catch (_: Exception) {}
+                }.show()
+        } else {
+            Toast.makeText(this, "Sin el permiso del micrófono no se puede grabar la voz.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Grabador de pantalla
+    // ------------------------------------------------------------------
+
+    private fun recorderScreen(p: Palette): View = scrollScreen(p, "Grabador de pantalla", "main") { body ->
+        val phase = RecorderState.screenPhase
+        renderedScreenPhase = phase
+
+        val st = card(p, null).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        val dot = statusDot(p, phase)
+        st.addView(dot, LinearLayout.LayoutParams(dp(16), dp(16)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8) })
+        recDot = dot
+        st.addView(label(
+            when (phase) { Phase.RECORDING -> "GRABANDO"; Phase.PAUSED -> "EN PAUSA"; else -> "LISTO PARA GRABAR" },
+            14f, p.sub, true
+        ).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) })
+        val t = label(RecMath.formatTime(RecorderState.screenClock.elapsed()), 28f, p.text, true)
+            .apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(16)) }
+        st.addView(t)
+        timerLabel = t
+        val stop = { neonButton("■  Detener", p) { ScreenRecordService.send(this, ScreenRecordService.ACTION_STOP) }.apply { pressFeedback() } }
+        when (phase) {
+            Phase.IDLE -> st.addView(
+                neonButton("●  INICIAR GRABACIÓN", p) { startScreenRecording() }.apply { pressFeedback() },
+                LinearLayout.LayoutParams(MATCH, WRAP)
+            )
+            Phase.RECORDING -> st.addView(controlRow(p,
+                ghostButton("⏸  Pausar", p) { ScreenRecordService.send(this, ScreenRecordService.ACTION_PAUSE) }.apply { pressFeedback() },
+                stop()), LinearLayout.LayoutParams(MATCH, WRAP))
+            Phase.PAUSED -> st.addView(controlRow(p,
+                neonButton("▶  Continuar", p) { ScreenRecordService.send(this, ScreenRecordService.ACTION_RESUME) }.apply { pressFeedback() },
+                ghostButton("■  Detener", p) { ScreenRecordService.send(this, ScreenRecordService.ACTION_STOP) }.apply { pressFeedback() }),
+                LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        body.addView(st)
+
+        val opt = card(p, "Opciones")
+        if (phase != Phase.IDLE) opt.addView(label("Los cambios se aplican a la próxima grabación.", 12f, p.sub))
+        optionBlock(p, opt, "Resolución", listOf("720p", "1080p", "Nativa"), Prefs.recRes(this)) { Prefs.setRecRes(this, it); render() }
+        optionBlock(p, opt, "Calidad", listOf("Baja", "Media", "Alta"), Prefs.recQuality(this)) { Prefs.setRecQuality(this, it); render() }
+        optionBlock(p, opt, "Cuadros por segundo", listOf("30 FPS", "60 FPS"), if (Prefs.recFps(this) == 60) 1 else 0) { Prefs.setRecFps(this, if (it == 1) 60 else 30); render() }
+        optionBlock(p, opt, "Orientación del video", listOf("Vertical", "Horizontal"), if (Prefs.recLandscape(this)) 1 else 0) { Prefs.setRecLandscape(this, it == 1); render() }
+        val micRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(16), 0, 0) }
+        micRow.addView(label("Grabar mi voz (micrófono)", 14f, p.text), LinearLayout.LayoutParams(0, WRAP, 1f))
+        val sw = Switch(this).apply {
+            isChecked = Prefs.recMic(this@MainActivity) && hasMic()
+            setOnCheckedChangeListener { _, on ->
+                if (!on) { Prefs.setRecMic(this@MainActivity, false) }
+                else if (hasMic()) { Prefs.setRecMic(this@MainActivity, true) }
+                else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_SWITCH)
+            }
+        }
+        micRow.addView(sw)
+        opt.addView(micRow)
+        body.addView(opt)
+
+        val note = card(p, "Importante")
+        note.addView(label("• Audio interno (el sonido del juego o de otras apps): no está disponible en esta versión. Con el micrófono activado se graba tu voz y lo que suene por el altavoz.", 12f, p.sub))
+        note.addView(label("• Las apps con contenido protegido (algunas de video o bancos) se ven en negro: es una protección de Android.", 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
+        note.addView(label("• El video usa la orientación que elijas aquí. Para juegos, deja \"Horizontal\".", 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
+        body.addView(note)
+
+        body.addView(
+            ghostButton("Ver mis grabaciones", p) { libraryVideo = true; go("library") }.apply { pressFeedback() },
+            LinearLayout.LayoutParams(MATCH, WRAP)
+        )
+    }
+
+    private fun startScreenRecording(skipStorage: Boolean = false) {
+        if (RecorderState.screenPhase != Phase.IDLE) return
+        if (RecorderState.voicePhase != Phase.IDLE && Prefs.recMic(this)) {
+            Toast.makeText(this, "El micrófono está en uso por la grabadora de voz. Termínala o desactiva el micrófono aquí.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!skipStorage && MediaOut.needsLegacyStoragePermission(this)) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_STORAGE)
+            return
+        }
+        if (Prefs.recMic(this) && !hasMic()) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_SCREEN)
+            return
+        }
+        try {
+            val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            @Suppress("DEPRECATION")
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Este teléfono no permite grabar la pantalla desde aquí.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Grabadora de voz
+    // ------------------------------------------------------------------
+
+    /** Si la app se cerró con una grabación sin guardar, queda en la carpeta temporal: se ofrece de nuevo. */
+    private fun recoverPendingVoice() {
+        if (recoveredVoice) return
+        recoveredVoice = true
+        if (RecorderState.voicePending != null || RecorderState.voicePhase != Phase.IDLE) return
+        val f = VoiceRecordService.tempDir(this).listFiles()
+            ?.filter { it.isFile && it.length() > 0L }?.maxByOrNull { it.lastModified() } ?: return
+        var ms = 0L
+        try {
+            val r = android.media.MediaMetadataRetriever()
+            r.setDataSource(f.absolutePath)
+            ms = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            r.release()
+        } catch (_: Exception) {}
+        RecorderState.voicePendingMs = ms
+        RecorderState.voicePending = f
+    }
+
+    private fun voiceScreen(p: Palette): View = scrollScreen(p, "Grabadora de voz", "main") { body ->
+        recoverPendingVoice()
+        val phase = RecorderState.voicePhase
+        val pending = RecorderState.voicePending
+        renderedVoicePhase = phase
+        renderedVoicePending = pending != null
+
+        val c = card(p, null).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        val mic = TextView(this).apply {
+            text = "🎙"; textSize = 28f; gravity = Gravity.CENTER
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(withAlpha(p.accent, 0x66), withAlpha(p.accent2, 0x66))
+            ).apply { shape = GradientDrawable.OVAL; setStroke(dp(2), if (phase == Phase.RECORDING) 0xFFFF3B5C.toInt() else p.accent) }
+        }
+        c.addView(mic, LinearLayout.LayoutParams(dp(88), dp(88)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8) })
+        recDot = mic
+        c.addView(WaveformView(this, p), LinearLayout.LayoutParams(MATCH, dp(88)).apply { topMargin = dp(16) })
+        val shown = if (pending != null && phase == Phase.IDLE) RecorderState.voicePendingMs else RecorderState.voiceClock.elapsed()
+        val t = label(RecMath.formatTime(shown), 28f, p.text, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(16), 0, dp(4)) }
+        c.addView(t)
+        timerLabel = t
+        c.addView(label(
+            when {
+                phase == Phase.RECORDING -> "GRABANDO"
+                phase == Phase.PAUSED -> "EN PAUSA"
+                pending != null -> "GRABACIÓN LISTA"
+                else -> "LISTO PARA GRABAR"
+            }, 14f, p.sub, true).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(8)) })
+        c.addView(label("Entrada: " + AudioInputs.label(this), 12f, p.sub).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(16)) })
+
+        when {
+            phase == Phase.IDLE && pending == null -> c.addView(
+                neonButton("●  GRABAR", p) { startVoice() }.apply { pressFeedback() }, LinearLayout.LayoutParams(MATCH, WRAP))
+            phase == Phase.RECORDING -> c.addView(controlRow(p,
+                ghostButton("⏸  Pausar", p) { VoiceRecordService.send(this, VoiceRecordService.ACTION_PAUSE) }.apply { pressFeedback() },
+                neonButton("■  Detener", p) { VoiceRecordService.send(this, VoiceRecordService.ACTION_STOP) }.apply { pressFeedback() }),
+                LinearLayout.LayoutParams(MATCH, WRAP))
+            phase == Phase.PAUSED -> c.addView(controlRow(p,
+                neonButton("▶  Continuar", p) { VoiceRecordService.send(this, VoiceRecordService.ACTION_RESUME) }.apply { pressFeedback() },
+                ghostButton("■  Detener", p) { VoiceRecordService.send(this, VoiceRecordService.ACTION_STOP) }.apply { pressFeedback() }),
+                LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        body.addView(c)
+
+        if (pending != null && phase == Phase.IDLE) {
+            val sv = card(p, "Guardar grabación")
+            sv.addView(ghostButton("▶  Escuchar antes de guardar", p) {
+                Players.playAudio(this, Uri.fromFile(pending), "Vista previa")
+            }.apply { pressFeedback() }, LinearLayout.LayoutParams(MATCH, WRAP))
+            sv.addView(label("Nombre del archivo", 14f, p.sub).apply { setPadding(0, dp(16), 0, dp(8)) })
+            val et = EditText(this).apply {
+                setText(voiceNameDraft ?: RecMath.timestampName("Grabacion", "m4a", System.currentTimeMillis()).removeSuffix(".m4a"))
+                hint = "Ejemplo: Prueba_microfono_nuevo"
+                setTextColor(p.text); setHintTextColor(p.sub); textSize = 14f
+                setSingleLine(true)
+                background = roundRect(withAlpha(p.surface2, 0xCC), dp(12).toFloat(), p.stroke, dp(1))
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                addTextChangedListener(object : TextWatcher {
+                    override fun afterTextChanged(e: Editable?) { voiceNameDraft = e?.toString() }
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                })
+            }
+            sv.addView(et, LinearLayout.LayoutParams(MATCH, WRAP))
+            sv.addView(label("Se guarda como .m4a", 12f, p.sub).apply { setPadding(dp(4), dp(8), 0, dp(16)) })
+            sv.addView(neonButton("GUARDAR", p) { saveVoiceInApp() }.apply { pressFeedback() }, LinearLayout.LayoutParams(MATCH, WRAP))
+            sv.addView(ghostButton("Elegir dónde guardar…", p) { saveVoiceElsewhere() }.apply { pressFeedback() },
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            sv.addView(smallBtn(p, "Descartar grabación", p.accent2) { confirmDiscardVoice() },
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(16) })
+            body.addView(sv)
+        }
+
+        body.addView(
+            ghostButton("Ver mis grabaciones de voz", p) { libraryVideo = false; go("library") }.apply { pressFeedback() },
+            LinearLayout.LayoutParams(MATCH, WRAP)
+        )
+    }
+
+    private fun startVoice() {
+        if (RecorderState.voicePhase != Phase.IDLE) return
+        if (RecorderState.screenPhase != Phase.IDLE && RecorderState.screenMic) {
+            Toast.makeText(this, "El micrófono está en uso por el grabador de pantalla.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (RecorderState.voicePending != null) {
+            Toast.makeText(this, "Primero guarda o descarta la grabación anterior.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!hasMic()) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_VOICE)
+            return
+        }
+        voiceNameDraft = null
+        startForegroundService(Intent(this, VoiceRecordService::class.java).setAction(VoiceRecordService.ACTION_START))
+    }
+
+    private fun finishVoiceSaved(f: java.io.File) {
+        f.delete()
+        RecorderState.voicePending = null
+        RecorderState.voicePendingMs = 0L
+        voiceNameDraft = null
+        render()
+    }
+
+    private fun saveVoiceInApp() {
+        val f = RecorderState.voicePending ?: return
+        val name = RecMath.cleanName(
+            voiceNameDraft ?: "", "m4a", RecMath.timestampName("Grabacion", "m4a", System.currentTimeMillis())
+        )
+        val where = if (MediaOut.needsLegacyStoragePermission(this)) "en la carpeta de la app" else "en Música/TuningFlotante"
+        Thread {
+            val r = try { Result.success(MediaOut.saveAudioFrom(this, f, name)) } catch (e: Exception) { Result.failure(e) }
+            runOnUiThread {
+                r.onSuccess { n ->
+                    Toast.makeText(this, "Guardada: $n $where", Toast.LENGTH_LONG).show()
+                    finishVoiceSaved(f)
+                }.onFailure {
+                    Toast.makeText(this, "No se pudo guardar (${it.message}). Tu grabación sigue aquí, intenta de nuevo.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun saveVoiceElsewhere() {
+        val name = RecMath.cleanName(
+            voiceNameDraft ?: "", "m4a", RecMath.timestampName("Grabacion", "m4a", System.currentTimeMillis())
+        )
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("audio/mp4").putExtra(Intent.EXTRA_TITLE, name), REQ_SAF
+            )
+        } catch (_: Exception) {
+            Toast.makeText(this, "No se pudo abrir el selector de archivos.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun confirmDiscardVoice() {
+        AlertDialog.Builder(this)
+            .setTitle("¿Descartar la grabación?")
+            .setMessage("Se borrará y no se podrá recuperar.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Descartar") { _, _ ->
+                RecorderState.voicePending?.let { finishVoiceSaved(it) }
+            }.show()
+    }
+
+    // ------------------------------------------------------------------
+    // Lista de grabaciones guardadas
+    // ------------------------------------------------------------------
+
+    private fun libraryScreen(p: Palette): View {
+        val video = libraryVideo
+        return scrollScreen(
+            p, if (video) "Grabaciones de pantalla" else "Grabaciones de voz", if (video) "recorder" else "voice"
+        ) { body ->
+            val holder = column()
+            holder.addView(label("Cargando…", 14f, p.sub))
+            body.addView(holder)
+            Thread {
+                val items = MediaOut.list(this, video)
+                runOnUiThread { if (screen == "library" && libraryVideo == video) fillLibrary(p, holder, items, video) }
+            }.start()
+        }
+    }
+
+    private fun fillLibrary(p: Palette, holder: LinearLayout, items: List<RecItem>, video: Boolean) {
+        holder.removeAllViews()
+        if (items.isEmpty()) {
+            val c = card(p, null)
+            c.addView(label("Aún no hay grabaciones guardadas aquí.", 14f, p.sub))
+            holder.addView(c)
+        }
+        val df = SimpleDateFormat("d MMM yyyy, HH:mm", Locale("es", "CO"))
+        for (it in items) {
+            val c = card(p, null)
+            c.addView(label(it.name, 14f, p.text, true))
+            val meta = (if (it.durationMs > 0) RecMath.formatTime(it.durationMs) + " · " else "") +
+                RecMath.formatSize(it.size) + " · " + df.format(java.util.Date(it.dateMs))
+            c.addView(label(meta, 12f, p.sub).apply { setPadding(0, dp(4), 0, dp(12)) })
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val mime = if (video) "video/mp4" else "audio/mp4"
+            fun add(v: View) = row.addView(v, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (row.childCount > 0) marginStart = dp(8) })
+            add(smallBtn(p, if (video) "▶ Ver" else "▶ Oír", p.accent) {
+                if (video) Players.playVideo(this, it.uri) else Players.playAudio(this, it.uri, it.name)
+            })
+            add(smallBtn(p, "Compartir", p.accent) { Players.share(this, it.uri, mime) })
+            add(smallBtn(p, "Eliminar", p.accent2) { confirmDelete(it) })
+            c.addView(row)
+            holder.addView(c)
+        }
+        if (!video) holder.addView(
+            label("Aquí aparecen las grabaciones guardadas en Música/TuningFlotante. Las que guardaste en otra ubicación están en esa ubicación.", 12f, p.sub)
+                .apply { setPadding(dp(4), dp(4), dp(4), 0) }
+        )
+        snapFonts(holder)
+    }
+
+    private fun confirmDelete(item: RecItem) {
+        AlertDialog.Builder(this)
+            .setTitle("¿Eliminar grabación?")
+            .setMessage(item.name)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Eliminar") { _, _ ->
+                if (MediaOut.delete(this, item.uri)) {
+                    Toast.makeText(this, "Eliminada", Toast.LENGTH_SHORT).show()
+                    render()
+                } else {
+                    Toast.makeText(this, "No se pudo eliminar. Bórrala desde tu galería o tus archivos.", Toast.LENGTH_LONG).show()
+                }
+            }.show()
+    }
+
+    // ------------------------------------------------------------------
+    // Resultados de permisos y pantallas de Android
+    // ------------------------------------------------------------------
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        when (requestCode) {
+            REQ_STORAGE -> {
+                if (!ok) Toast.makeText(this, "Sin ese permiso la grabación se guarda dentro de la app.", Toast.LENGTH_LONG).show()
+                startScreenRecording(skipStorage = true)
+            }
+            REQ_MIC_SCREEN -> {
+                if (!ok) {
+                    Prefs.setRecMic(this, false)
+                    Toast.makeText(this, "Sin permiso del micrófono se graba sin tu voz.", Toast.LENGTH_LONG).show()
+                }
+                startScreenRecording(skipStorage = true)
+            }
+            REQ_MIC_SWITCH -> {
+                Prefs.setRecMic(this, ok)
+                if (!ok) showMicDeniedHelp()
+                render()
+            }
+            REQ_MIC_VOICE -> if (ok) startVoice() else showMicDeniedHelp()
+        }
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_CAPTURE -> {
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    startForegroundService(
+                        Intent(this, ScreenRecordService::class.java)
+                            .setAction(ScreenRecordService.ACTION_START)
+                            .putExtra(ScreenRecordService.EXTRA_CODE, resultCode)
+                            .putExtra(ScreenRecordService.EXTRA_DATA, data)
+                    )
+                    Toast.makeText(this, "Grabando. Usa la notificación para pausar o detener.", Toast.LENGTH_LONG).show()
+                    ui.postDelayed({ moveTaskToBack(true) }, 700)
+                } else {
+                    Toast.makeText(this, "Cancelaste el permiso. No se grabó nada.", Toast.LENGTH_LONG).show()
+                }
+            }
+            REQ_SAF -> {
+                val uri = data?.data
+                val f = RecorderState.voicePending
+                if (resultCode == Activity.RESULT_OK && uri != null && f != null) {
+                    Thread {
+                        val r = try { MediaOut.copyToUri(this, f, uri); Result.success(Unit) } catch (e: Exception) { Result.failure<Unit>(e) }
+                        runOnUiThread {
+                            r.onSuccess {
+                                Toast.makeText(this, "Guardada en la ubicación que elegiste", Toast.LENGTH_LONG).show()
+                                finishVoiceSaved(f)
+                            }.onFailure {
+                                Toast.makeText(this, "No se pudo guardar ahí (${it.message}). Tu grabación sigue aquí.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.start()
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------

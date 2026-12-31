@@ -27,14 +27,14 @@ data class Palette(
 
 object Pal {
     private val darkP = Palette(
-        bg = 0xFF0A0B14.toInt(),
-        surface = 0xFF141629.toInt(),
-        surface2 = 0xFF1D2040.toInt(),
-        accent = 0xFF00E5FF.toInt(),
-        accent2 = 0xFFFF2BD6.toInt(),
+        bg = 0xFF060A18.toInt(),
+        surface = 0xFF0E1530.toInt(),
+        surface2 = 0xFF172046.toInt(),
+        accent = 0xFF1FB6FF.toInt(),
+        accent2 = 0xFF9B4DFF.toInt(),
         text = 0xFFEAF0FF.toInt(),
-        sub = 0xFF9AA3C7.toInt(),
-        stroke = 0xFF2B3066.toInt(),
+        sub = 0xFF9AA8D6.toInt(),
+        stroke = 0xFF2A3470.toInt(),
         light = false
     )
     private val lightP = Palette(
@@ -42,7 +42,7 @@ object Pal {
         surface = 0xFFFFFFFF.toInt(),
         surface2 = 0xFFE6EAF7.toInt(),
         accent = 0xFF0077FF.toInt(),
-        accent2 = 0xFFC400A8.toInt(),
+        accent2 = 0xFF7A2BE0.toInt(),
         text = 0xFF101426.toInt(),
         sub = 0xFF5A6285.toInt(),
         stroke = 0xFFC9D0EA.toInt(),

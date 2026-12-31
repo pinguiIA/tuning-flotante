@@ -18,7 +18,7 @@ android {
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionCode = run
         // En una publicación (etiqueta v1.2.3) el workflow entrega VERSION_NAME=1.2.3
-        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.$run"
+        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.8"
     }
 
     signingConfigs {

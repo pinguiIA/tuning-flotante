@@ -13,3 +13,9 @@ que se mueve, cambia de tamaño y ajusta su opacidad encima de cualquier app.
 
 ## Actualizaciones
 Ver `PUBLICAR.md` para publicar versiones y cómo funciona el aviso de actualización.
+
+## Versión 1.8
+- Menú con 4 herramientas: Ventana flotante, Grabador de pantalla, Grabadora de voz, Configuración.
+- Grabador de pantalla: MediaProjection + MediaRecorder en servicio en primer plano. Sin audio interno (solo micrófono opcional).
+- Grabadora de voz: M4A/AAC, onda con el volumen real del micrófono, vista previa, nombre propio y selector de ubicación.
+- Guía de compilación y publicación: `GUIA_TERMUX_1.8.md`.

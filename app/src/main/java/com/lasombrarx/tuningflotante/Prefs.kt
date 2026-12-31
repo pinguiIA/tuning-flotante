@@ -53,11 +53,32 @@ object Prefs {
         sp(c).edit().putBoolean("haptics", v).apply()
     }
 
+    // ---- Grabadoras ----
+    /** 0 = 720p, 1 = 1080p, 2 = nativa */
+    fun recRes(c: Context): Int = sp(c).getInt("rec_res", 1).coerceIn(0, 2)
+    fun setRecRes(c: Context, v: Int) { sp(c).edit().putInt("rec_res", v).apply() }
+
+    /** 0 = baja, 1 = media, 2 = alta */
+    fun recQuality(c: Context): Int = sp(c).getInt("rec_q", 1).coerceIn(0, 2)
+    fun setRecQuality(c: Context, v: Int) { sp(c).edit().putInt("rec_q", v).apply() }
+
+    /** 30 o 60 */
+    fun recFps(c: Context): Int = if (sp(c).getInt("rec_fps", 30) >= 60) 60 else 30
+    fun setRecFps(c: Context, v: Int) { sp(c).edit().putInt("rec_fps", v).apply() }
+
+    /** true = horizontal (juegos), false = vertical */
+    fun recLandscape(c: Context): Boolean = sp(c).getBoolean("rec_land", true)
+    fun setRecLandscape(c: Context, v: Boolean) { sp(c).edit().putBoolean("rec_land", v).apply() }
+
+    fun recMic(c: Context): Boolean = sp(c).getBoolean("rec_mic", false)
+    fun setRecMic(c: Context, v: Boolean) { sp(c).edit().putBoolean("rec_mic", v).apply() }
+
     /** Restablece los ajustes (no toca la última comprobación de actualización). */
     fun resetSettings(c: Context) {
         sp(c).edit()
             .remove("dark").remove("win_size").remove("bubble_size").remove("fill")
             .remove("opacity0").remove("snap").remove("haptics").remove("up_notify")
+            .remove("rec_res").remove("rec_q").remove("rec_fps").remove("rec_land").remove("rec_mic")
             .apply()
     }
 
