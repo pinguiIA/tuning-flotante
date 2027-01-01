@@ -71,6 +71,7 @@ class MainActivity : Activity() {
     private var hubRecSub: TextView? = null
     private var hubVoiceSub: TextView? = null
     private var renderedScreenPhase = Phase.IDLE
+    private var renderedStarting = false
     private var renderedVoicePhase = Phase.IDLE
     private var renderedVoicePending = false
     private var voiceNameDraft: String? = null
@@ -104,6 +105,8 @@ class MainActivity : Activity() {
             ui.postDelayed({ if (screen == "splash") go("start") }, 1300)
         }
         autoCheckUpdates()
+        UpdateNotifier.ensureChannel(this)   // el canal debe existir antes de que llegue cualquier aviso
+        Push.init(this)
         UpdateNotifier.schedule(this)
         handleUpdateIntent(intent)
         handleOpenIntent(intent)
@@ -129,8 +132,11 @@ class MainActivity : Activity() {
 
     /** Si la persona tocó la notificación, se muestra el aviso de actualización directamente. */
     private fun handleUpdateIntent(i: Intent?) {
-        if (i?.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_UPDATE, false) != true) return
+        // Desde la notificación propia (booleano) o desde un aviso push de Firebase (dato "tf_update" = "1")
+        val fromPush = i?.getStringExtra(Push.EXTRA_KEY) == "1"
+        if (i == null || (!fromPush && !i.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_UPDATE, false))) return
         i.removeExtra(UpdateNotifier.EXTRA_OPEN_UPDATE)
+        i.removeExtra(Push.EXTRA_KEY)
         UpdateNotifier.clearNotification(this)
         autoCheckUpdates(force = true)
     }
@@ -640,10 +646,27 @@ class MainActivity : Activity() {
     /** Se pide una sola vez, para poder avisarte de nuevas versiones. */
     private fun askNotificationPermissionOnce() {
         if (Build.VERSION.SDK_INT < 33 || Prefs.askedNotifPermission(this)) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
         Prefs.setAskedNotifPermission(this)
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 11)
-        }
+        AlertDialog.Builder(this)
+            .setTitle("Avisos de nuevas versiones")
+            .setMessage("Permite las notificaciones para que Tuning Flotante te avise cuando haya una actualización, sin tener que abrir la app. También se usan en las grabaciones (pausar y detener).")
+            .setNegativeButton("Ahora no", null)
+            .setPositiveButton("Continuar") { _, _ ->
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 11)
+            }.show()
+    }
+
+    private fun showNotifDeniedHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("Notificaciones desactivadas")
+            .setMessage("Sin este permiso no recibirás avisos de nuevas versiones ni los botones de las grabaciones. Puedes activarlas en los ajustes de Android.")
+            .setNegativeButton("Cerrar", null)
+            .setPositiveButton("Abrir ajustes") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                } catch (_: Exception) {}
+            }.show()
     }
 
     private fun showUpdate(info: UpdateInfo) {
@@ -805,6 +828,19 @@ class MainActivity : Activity() {
                     13f, p.sub
                 ).apply { setPadding(0, dp(8), 0, 0) })
             } else {
+                val notifBlocked = Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                if (notifBlocked) {
+                    up.addView(label("! Las notificaciones están bloqueadas: no recibirás avisos de nuevas versiones hasta que las permitas en los ajustes de Android.", 13f, p.accent2, true).apply { setPadding(0, dp(10), 0, 0) })
+                    up.addView(ghostButton("Abrir ajustes de notificaciones", p) { showNotifDeniedHelp() }.apply { pressFeedback() },
+                        LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+                }
+                up.addView(label(
+                    when {
+                        Push.active(this) -> "✓ Aviso instantáneo (push) activo. La revisión periódica queda solo de respaldo."
+                        Push.available() -> "Aviso instantáneo: conectando con Firebase… mientras tanto se revisa cada 25 minutos."
+                        else -> "Esta compilación no incluye el aviso instantáneo (push): se revisa cada 25 minutos, y Android puede retrasarlo."
+                    }, 12f, p.sub).apply { setPadding(0, dp(10), 0, 0) })
                 up.addView(label("Avisarme con una notificación", 13f, p.sub).apply { setPadding(0, dp(10), 0, dp(6)) })
                 up.addView(optionRow(p, listOf("Activado", "Desactivado"), if (Prefs.updateNotify(this)) 0 else 1) {
                     Prefs.setUpdateNotify(this, it == 0)
@@ -832,6 +868,7 @@ class MainActivity : Activity() {
             about.addView(label("Tuning Flotante", 16f, p.text, true))
             about.addView(label("Creador: $CREATOR", 14f, p.sub).apply { setPadding(0, dp(4), 0, 0) })
             about.addView(label("Versión ${BuildConfig.VERSION_NAME}", 14f, p.sub).apply { setPadding(0, dp(2), 0, 0) })
+            about.addView(label("Compilación ${BuildConfig.VERSION_CODE}", 12f, p.sub).apply { setPadding(0, dp(2), 0, 0) })
             body.addView(about)
 
             body.addView(
@@ -962,7 +999,7 @@ class MainActivity : Activity() {
         RecorderState.takeMessage()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
         when (screen) {
             "recorder" -> {
-                if (renderedScreenPhase != RecorderState.screenPhase) { render(); return }
+                if (renderedScreenPhase != RecorderState.screenPhase || renderedStarting != RecorderState.screenStarting) { render(); return }
                 timerLabel?.text = RecMath.formatTime(RecorderState.screenClock.elapsed())
                 pulseDot(RecorderState.screenPhase)
             }
@@ -1038,14 +1075,21 @@ class MainActivity : Activity() {
 
     private fun recorderScreen(p: Palette): View = scrollScreen(p, "Grabador de pantalla", "main") { body ->
         val phase = RecorderState.screenPhase
+        val starting = RecorderState.screenStarting
         renderedScreenPhase = phase
+        renderedStarting = starting
 
         val st = card(p, null).apply { gravity = Gravity.CENTER_HORIZONTAL }
         val dot = statusDot(p, phase)
         st.addView(dot, LinearLayout.LayoutParams(dp(16), dp(16)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8) })
         recDot = dot
         st.addView(label(
-            when (phase) { Phase.RECORDING -> "GRABANDO"; Phase.PAUSED -> "EN PAUSA"; else -> "LISTO PARA GRABAR" },
+            when {
+                phase == Phase.RECORDING -> "GRABANDO"
+                phase == Phase.PAUSED -> "EN PAUSA"
+                starting -> "EMPEZANDO…"
+                else -> "LISTO PARA GRABAR"
+            },
             14f, p.sub, true
         ).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) })
         val t = label(RecMath.formatTime(RecorderState.screenClock.elapsed()), 28f, p.text, true)
@@ -1054,7 +1098,10 @@ class MainActivity : Activity() {
         timerLabel = t
         val stop = { neonButton("■  Detener", p) { ScreenRecordService.send(this, ScreenRecordService.ACTION_STOP) }.apply { pressFeedback() } }
         when (phase) {
-            Phase.IDLE -> st.addView(
+            Phase.IDLE -> if (starting) st.addView(
+                ghostButton("Cancelar", p) { ScreenRecordService.send(this, ScreenRecordService.ACTION_STOP) }.apply { pressFeedback() },
+                LinearLayout.LayoutParams(MATCH, WRAP)
+            ) else st.addView(
                 neonButton("●  INICIAR GRABACIÓN", p) { startScreenRecording() }.apply { pressFeedback() },
                 LinearLayout.LayoutParams(MATCH, WRAP)
             )
@@ -1073,25 +1120,71 @@ class MainActivity : Activity() {
         optionBlock(p, opt, "Resolución", listOf("720p", "1080p", "Nativa"), Prefs.recRes(this)) { Prefs.setRecRes(this, it); render() }
         optionBlock(p, opt, "Calidad", listOf("Baja", "Media", "Alta"), Prefs.recQuality(this)) { Prefs.setRecQuality(this, it); render() }
         optionBlock(p, opt, "Cuadros por segundo", listOf("30 FPS", "60 FPS"), if (Prefs.recFps(this) == 60) 1 else 0) { Prefs.setRecFps(this, if (it == 1) 60 else 30); render() }
-        optionBlock(p, opt, "Orientación del video", listOf("Vertical", "Horizontal"), if (Prefs.recLandscape(this)) 1 else 0) { Prefs.setRecLandscape(this, it == 1); render() }
-        val micRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(16), 0, 0) }
-        micRow.addView(label("Grabar mi voz (micrófono)", 14f, p.text), LinearLayout.LayoutParams(0, WRAP, 1f))
-        val sw = Switch(this).apply {
-            isChecked = Prefs.recMic(this@MainActivity) && hasMic()
-            setOnCheckedChangeListener { _, on ->
-                if (!on) { Prefs.setRecMic(this@MainActivity, false) }
-                else if (hasMic()) { Prefs.setRecMic(this@MainActivity, true) }
-                else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_SWITCH)
-            }
-        }
-        micRow.addView(sw)
-        opt.addView(micRow)
+        optionBlock(p, opt, "Orientación del video", listOf("Automática", "Vertical", "Horizontal"), Prefs.recOrient(this)) { Prefs.setRecOrient(this, it); render() }
+        opt.addView(label(
+            when (Prefs.recOrient(this)) {
+                0 -> "Automática: usa la orientación que tenga la pantalla cuando empieza la grabación."
+                1 -> "Vertical: el video sale vertical aunque gires el teléfono."
+                else -> "Horizontal: ideal para juegos. Abre el juego en horizontal durante la cuenta regresiva."
+            }, 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
         body.addView(opt)
 
+        // ---- Audio: tres modalidades ----
+        val aud = card(p, "Audio")
+        val audioNow = Prefs.recAudio(this)
+        aud.addView(optionRow(p, listOf("Ninguno", "Multimedia", "Multimedia y micrófono"), audioNow) {
+            Prefs.setRecAudio(this, it)
+            if (it != 0 && !hasMic()) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_SWITCH)
+            render()
+        })
+        aud.addView(label(
+            when (audioNow) {
+                0 -> "Ninguno: el video se guarda sin sonido."
+                1 -> "Multimedia: solo el sonido interno del teléfono (el juego, YouTube…). No graba tu voz."
+                else -> "Multimedia y micrófono: el sonido interno y tu voz, mezclados en el mismo video."
+            }, 12f, p.sub).apply { setPadding(0, dp(12), 0, 0) })
+        if (audioNow != 0 && Build.VERSION.SDK_INT < 29)
+            aud.addView(label("El audio interno necesita Android 10 o superior. En este teléfono solo se puede grabar con el micrófono.", 12f, p.accent2).apply { setPadding(0, dp(8), 0, 0) })
+        if (audioNow != 0)
+            aud.addView(label("Algunas apps no permiten que se capture su sonido; en ese caso el video queda sin ese audio.", 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
+        body.addView(aud)
+
+        // ---- Pulsaciones ----
+        val tc = card(p, "Pulsaciones")
+        val tRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        tRow.addView(label("Mostrar pulsaciones", 14f, p.text), LinearLayout.LayoutParams(0, WRAP, 1f))
+        tRow.addView(Switch(this).apply {
+            isChecked = Prefs.showTouches(this@MainActivity)
+            setOnCheckedChangeListener { _, on -> Prefs.setShowTouches(this@MainActivity, on); render() }
+        })
+        tc.addView(tRow)
+        val secure = checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED
+        if (Prefs.showTouches(this)) {
+            if (secure) {
+                tc.addView(label("✓ Se mostrará un círculo en cada toque, también en otras apps y juegos, y saldrá en el video.", 12f, p.accent, true).apply { setPadding(0, dp(8), 0, 0) })
+            } else {
+                tc.addView(label("Para verlas en otras apps hace falta un permiso especial que solo se da una vez desde la computadora o con ADB. Sin él, solo se ven cuando dibujas con el lápiz.", 12f, p.accent2).apply { setPadding(0, dp(8), 0, 0) })
+                tc.addView(ghostButton("Cómo activarlo", p) { showTouchesHelp() }.apply { pressFeedback() },
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            }
+        } else {
+            tc.addView(label("Apagado: no se muestran indicadores.", 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
+        }
+        body.addView(tc)
+
+        if (!Settings.canDrawOverlays(this)) {
+            val ov = card(p, "Círculo de control")
+            ov.addView(label("Para ver el círculo flotante durante la grabación activa \"Mostrar sobre otras apps\".", 12f, p.accent2))
+            ov.addView(ghostButton("Activar permiso", p) { openOverlaySettings() }.apply { pressFeedback() },
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            body.addView(ov)
+        }
+
         val note = card(p, "Importante")
-        note.addView(label("• Audio interno (el sonido del juego o de otras apps): no está disponible en esta versión. Con el micrófono activado se graba tu voz y lo que suene por el altavoz.", 12f, p.sub))
+        note.addView(label("• Al tocar INICIAR hay una cuenta regresiva de 3 segundos para salir de la app y preparar la pantalla.", 12f, p.sub))
+        note.addView(label("• El círculo flotante y su panel SÍ se ven en el video: Android no permite excluirlos de una grabación de pantalla completa. Toca 👁 en el panel para ocultarlos y recupéralos con el botón \"Controles\" de la notificación. En Android 14 o superior, si eliges \"Compartir una sola app\", el círculo no sale, pero tampoco los dibujos.", 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
+        note.addView(label("• Lo que dibujes con el lápiz sí sale en el video.", 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
         note.addView(label("• Las apps con contenido protegido (algunas de video o bancos) se ven en negro: es una protección de Android.", 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
-        note.addView(label("• El video usa la orientación que elijas aquí. Para juegos, deja \"Horizontal\".", 12f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
         body.addView(note)
 
         body.addView(
@@ -1102,7 +1195,8 @@ class MainActivity : Activity() {
 
     private fun startScreenRecording(skipStorage: Boolean = false) {
         if (RecorderState.screenPhase != Phase.IDLE) return
-        if (RecorderState.voicePhase != Phase.IDLE && Prefs.recMic(this)) {
+        if (RecorderState.screenStarting) return
+        if (RecorderState.voicePhase != Phase.IDLE && Prefs.recAudio(this) == 2) {
             Toast.makeText(this, "El micrófono está en uso por la grabadora de voz. Termínala o desactiva el micrófono aquí.", Toast.LENGTH_LONG).show()
             return
         }
@@ -1110,7 +1204,7 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_STORAGE)
             return
         }
-        if (Prefs.recMic(this) && !hasMic()) {
+        if (Prefs.recAudio(this) != 0 && !hasMic()) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_SCREEN)
             return
         }
@@ -1121,6 +1215,22 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             Toast.makeText(this, "Este teléfono no permite grabar la pantalla desde aquí.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun showTouchesHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("Mostrar pulsaciones en otras apps")
+            .setMessage(
+                "Android solo deja dibujar los toques en otras apps con un permiso especial. Se da una sola vez, con ADB:\n\n" +
+                    "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS\n\n" +
+                    "Los pasos completos para hacerlo desde Termux están en la guía del proyecto (GUIA_TERMUX_1.8.md).\n\n" +
+                    "Sin ese permiso puedes activar \"Mostrar toques\" a mano en Opciones de desarrollador."
+            )
+            .setNegativeButton("Cerrar", null)
+            .setPositiveButton("Opciones de desarrollador") { _, _ ->
+                try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                catch (_: Exception) { Toast.makeText(this, "Actívalas primero en Ajustes → Acerca del teléfono (toca 7 veces el número de compilación).", Toast.LENGTH_LONG).show() }
+            }.show()
     }
 
     // ------------------------------------------------------------------
@@ -1375,17 +1485,17 @@ class MainActivity : Activity() {
             }
             REQ_MIC_SCREEN -> {
                 if (!ok) {
-                    Prefs.setRecMic(this, false)
-                    Toast.makeText(this, "Sin permiso del micrófono se graba sin tu voz.", Toast.LENGTH_LONG).show()
+                    Prefs.setRecAudio(this, 0)
+                    Toast.makeText(this, "Sin permiso del micrófono se graba sin audio.", Toast.LENGTH_LONG).show()
                 }
                 startScreenRecording(skipStorage = true)
             }
             REQ_MIC_SWITCH -> {
-                Prefs.setRecMic(this, ok)
-                if (!ok) showMicDeniedHelp()
+                if (!ok) { Prefs.setRecAudio(this, 0); showMicDeniedHelp() }
                 render()
             }
             REQ_MIC_VOICE -> if (ok) startVoice() else showMicDeniedHelp()
+            11 -> if (!ok) showNotifDeniedHelp() else render()
         }
     }
 

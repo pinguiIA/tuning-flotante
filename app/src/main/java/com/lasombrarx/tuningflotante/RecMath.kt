@@ -7,6 +7,8 @@ import java.util.TimeZone
 import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.max
+import kotlin.math.abs
+import kotlin.math.tanh
 
 /** Cálculos de las grabadoras (sin dependencias de Android, se pueden probar solos). */
 object RecMath {
@@ -73,6 +75,22 @@ object RecMath {
         val mb = kb / 1024.0
         if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
         return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
+    /** Mezcla dos muestras PCM de 16 bits con ganancia y un limitador suave (evita saturación dura). */
+    fun mix(a: Int, ga: Float, b: Int, gb: Float): Short {
+        val x = a * ga + b * gb
+        val knee = 24000f
+        val ax = abs(x)
+        val y = if (ax <= knee) ax else knee + (32767f - knee) * tanh((ax - knee) / (32767f - knee))
+        val out = if (x < 0f) -y else y
+        return out.coerceIn(-32768f, 32767f).toInt().toShort()
+    }
+
+    /** Alinea [v] hacia abajo a un múltiplo de [align] (mínimo [align]). */
+    fun alignDown(v: Int, align: Int): Int {
+        val a = max(1, align)
+        return max(a, v - v % a)
     }
 
     /** Amplitud de MediaRecorder (0..32767) a nivel visual 0..1, en escala de decibeles. */

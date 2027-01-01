@@ -10,6 +10,8 @@ object RecorderState {
     // ---- Grabador de pantalla ----
     @Volatile var screenPhase: Phase = Phase.IDLE
     @Volatile var screenMic: Boolean = false
+    /** Cuenta regresiva antes de empezar a capturar */
+    @Volatile var screenStarting: Boolean = false
     val screenClock = Clock { SystemClock.elapsedRealtime() }
     @Volatile private var screenMsg: String? = null
 

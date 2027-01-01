@@ -1,4 +1,5 @@
-Nuevo menú principal con 4 herramientas: Ventana flotante, Grabador de pantalla, Grabadora de voz y Configuración
-Nuevo grabador de pantalla: pausa, continuar, detener, calidad, FPS y micrófono opcional
-Nueva grabadora de voz con onda real del micrófono, vista previa y nombre personalizado
-Diseño renovado en azul neón y morado eléctrico, con transiciones suaves
+Grabador de pantalla corregido: el video sale a pantalla completa, con la proporción real del teléfono
+Audio en 3 modos: Ninguno, Multimedia (sonido interno) y Multimedia y micrófono
+Círculo flotante de control con pausa, detener, lápiz y colores para dibujar mientras grabas
+Opción Mostrar pulsaciones y cuenta regresiva antes de grabar
+Avisos de actualización mejorados: listos para notificación instantánea (push)

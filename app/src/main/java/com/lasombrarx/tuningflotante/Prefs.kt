@@ -66,19 +66,32 @@ object Prefs {
     fun recFps(c: Context): Int = if (sp(c).getInt("rec_fps", 30) >= 60) 60 else 30
     fun setRecFps(c: Context, v: Int) { sp(c).edit().putInt("rec_fps", v).apply() }
 
-    /** true = horizontal (juegos), false = vertical */
-    fun recLandscape(c: Context): Boolean = sp(c).getBoolean("rec_land", true)
-    fun setRecLandscape(c: Context, v: Boolean) { sp(c).edit().putBoolean("rec_land", v).apply() }
+    /** 0 = automática (la que tenga la pantalla al empezar), 1 = vertical, 2 = horizontal */
+    fun recOrient(c: Context): Int = sp(c).getInt("rec_orient", 0).coerceIn(0, 2)
+    fun setRecOrient(c: Context, v: Int) { sp(c).edit().putInt("rec_orient", v).apply() }
 
-    fun recMic(c: Context): Boolean = sp(c).getBoolean("rec_mic", false)
-    fun setRecMic(c: Context, v: Boolean) { sp(c).edit().putBoolean("rec_mic", v).apply() }
+    /** Audio: 0 = ninguno, 1 = multimedia (audio interno), 2 = multimedia y micrófono */
+    fun recAudio(c: Context): Int = sp(c).getInt("rec_audio", 0).coerceIn(0, 2)
+    fun setRecAudio(c: Context, v: Int) { sp(c).edit().putInt("rec_audio", v).apply() }
+
+    /** Mostrar pulsaciones (toques) en la grabación */
+    fun showTouches(c: Context): Boolean = sp(c).getBoolean("rec_touches", false)
+    fun setShowTouches(c: Context, v: Boolean) { sp(c).edit().putBoolean("rec_touches", v).apply() }
+
+    /** Cada cuántos minutos se programó la revisión de respaldo (para reprogramar si cambia). */
+    fun jobMinutes(c: Context): Int = sp(c).getInt("job_min", 0)
+    fun setJobMinutes(c: Context, v: Int) { sp(c).edit().putInt("job_min", v).apply() }
+
+    /** El aviso push (FCM) quedó suscrito correctamente. */
+    fun pushActive(c: Context): Boolean = sp(c).getBoolean("push_active", false)
+    fun setPushActive(c: Context, v: Boolean) { sp(c).edit().putBoolean("push_active", v).apply() }
 
     /** Restablece los ajustes (no toca la última comprobación de actualización). */
     fun resetSettings(c: Context) {
         sp(c).edit()
             .remove("dark").remove("win_size").remove("bubble_size").remove("fill")
             .remove("opacity0").remove("snap").remove("haptics").remove("up_notify")
-            .remove("rec_res").remove("rec_q").remove("rec_fps").remove("rec_land").remove("rec_mic")
+            .remove("rec_res").remove("rec_q").remove("rec_fps").remove("rec_orient").remove("rec_audio").remove("rec_touches")
             .apply()
     }
 

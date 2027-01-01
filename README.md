@@ -19,3 +19,8 @@ Ver `PUBLICAR.md` para publicar versiones y cómo funciona el aviso de actualiza
 - Grabador de pantalla: MediaProjection + MediaRecorder en servicio en primer plano. Sin audio interno (solo micrófono opcional).
 - Grabadora de voz: M4A/AAC, onda con el volumen real del micrófono, vista previa, nombre propio y selector de ubicación.
 - Guía de compilación y publicación: `GUIA_TERMUX_1.8.md`.
+
+## Corrección 1.8 (grabador, audio, controles, push)
+- ScreenEncoder: MediaCodec + MediaMuxer, audio AAC con mezcla PCM (AudioPlaybackCapture + micrófono).
+- RecOverlay: círculo de control, lápiz, paleta y anotaciones.
+- FCM opcional: se activa al agregar app/google-services.json (ver GUIA_TERMUX_1.8.md, sección B).

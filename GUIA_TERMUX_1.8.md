@@ -1,73 +1,65 @@
-# Tuning Flotante 1.8: guía de comandos (Termux)
+# Tuning Flotante 1.8 (corrección): guía de comandos (Termux)
 
-Todo se hace desde tu teléfono. Copia y pega cada bloque.
-**Nunca pegues en el chat tu token de GitHub ni la clave del keystore.**
+**Nunca pegues en el chat tu token de GitHub, la clave del keystore ni el archivo de cuenta de servicio de Firebase.**
 
-## Qué necesitas
-- Termux con `git` y `gh` (GitHub CLI) ya instalados y con sesión iniciada (`gh auth status`).
-- El repositorio `pinguiIA/tuning-flotante` (público) con los secretos de firma ya cargados
-  (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_PASSWORD`, `KEY_ALIAS`). No se tocan.
-- Esta app se compila en GitHub Actions (el flujo que ya usas). En el teléfono NO se compila con Gradle.
+## A. Instalar esta corrección (obligatorio)
+El nombre visible sigue siendo **1.8**. Android exige un `versionCode` mayor para actualizar encima, y ya sube solo
+(es el número de ejecución de GitHub). Por eso NO hace falta cambiarlo a mano. Lo único distinto es la etiqueta:
+como `v1.8` ya existe, usa `v1.8-r2` (lo que va después del guion se ignora y la app sigue diciendo 1.8).
 
-## 1. Preparar Termux (solo si falta algo)
-```
-pkg update -y && pkg install -y git gh unzip
-termux-setup-storage
-gh auth status
-```
-
-## 2. Buscar y extraer el ZIP
-Cambia la ruta si lo guardaste en otra carpeta:
 ```
 ZIP=$(find /sdcard/Download -name "TUNING_FLOTANTE_1.8_COMPLETO.zip" 2>/dev/null | head -n 1)
 echo "Usando: $ZIP"
 ```
-Si sale vacío, mira dónde está el archivo con `ls /sdcard/Download` y pon la ruta a mano en `ZIP=`.
-
 ```
-rm -rf ~/tf18 && mkdir ~/tf18 && unzip -q "$ZIP" -d ~/tf18 && ls ~/tf18
+rm -rf ~/tf18 && mkdir ~/tf18 && unzip -q "$ZIP" -d ~/tf18 && cd ~/TuningFlotante && cp -r ~/tf18/TuningFlotante/. ~/TuningFlotante/ && git status --short
 ```
-
-## 3. Copiar los archivos nuevos sobre tu proyecto
+Si aparece `sesion_removida` o un `.jks`, NO sigas.
 ```
-cd ~/TuningFlotante && cp -r ~/tf18/TuningFlotante/. ~/TuningFlotante/ && git status --short
+cd ~/TuningFlotante && git add -A && git commit -m "Version 1.8: grabador corregido, audio, controles, avisos" && git push
 ```
-Debes ver archivos como `RecMath.kt`, `ScreenRecordService.kt`, `VoiceRecordService.kt`, `MainActivity.kt`, `AndroidManifest.xml`.
-Si aparece algo raro como `sesion_removida` o un `.jks`, NO sigas y avísame.
-
-## 4. Subir a GitHub
 ```
-cd ~/TuningFlotante && git add -A && git status --short && git commit -m "Version 1.8: grabador de pantalla, grabadora de voz, menu y rediseno" && git push
+cd ~/TuningFlotante && git tag v1.8-r2 && git push origin v1.8-r2
 ```
-
-## 5. Publicar la versión 1.8 (compila el APK firmado)
-```
-cd ~/TuningFlotante && git tag v1.8 && git push origin v1.8
-```
-Si dice que la etiqueta ya existe, usa `v1.8.1`.
-Espera unos minutos y mira el avance:
+Revisa el avance (espera `completed success`) y baja la APK:
 ```
 gh run list --repo pinguiIA/tuning-flotante --limit 3
 ```
-Cuando diga `completed  success`, la Release `v1.8` queda publicada con el APK.
-
-## 6. Dónde está la APK y cómo bajarla al teléfono
-La APK firmada queda en la Release de GitHub:
-`https://github.com/pinguiIA/tuning-flotante/releases/latest` → archivo `TuningFlotante.apk`.
-
-Para bajarla desde Termux a Descargas:
 ```
-cd ~ && gh release download v1.8 --repo pinguiIA/tuning-flotante --pattern "TuningFlotante.apk" --dir /sdcard/Download --clobber && ls -l /sdcard/Download/TuningFlotante.apk
+gh release download v1.8-r2 --repo pinguiIA/tuning-flotante --pattern "TuningFlotante.apk" --dir /sdcard/Download --clobber
 ```
-Luego abre el archivo desde "Archivos" y toca Instalar. Como tiene la misma llave y el mismo
-`applicationId`, se instala encima de tu versión anterior sin borrar nada.
-(Las personas que ya la tienen recibirán el aviso de actualización dentro de la app.)
+Si la etiqueta ya existe, usa `v1.8-r3`, `v1.8-r4`…
 
-## Permisos nuevos que pedirá la 1.8
-- Micrófono (solo si usas la grabadora de voz o activas "Grabar mi voz").
-- Captura de pantalla: Android lo pregunta cada vez que empiezas a grabar.
-- Notificaciones (ya la pedía): se usan para pausar/detener las grabaciones.
+## B. Activar el aviso instantáneo (FCM): pasos del dueño
+Sin esto la app NO recibe push (sigue la revisión cada 25 min, que Android puede retrasar). El código ya está; faltan 3 cosas tuyas:
 
-## Dónde se guardan las grabaciones
-- Videos: carpeta `Movies/TuningFlotante`. Nombre: `TuningFlotante_2026-12-30_18-45-20.mp4`.
-- Audios: carpeta `Music/TuningFlotante` (o la ubicación que elijas con "Elegir dónde guardar").
+1. En https://console.firebase.google.com crea un proyecto y agrega una app **Android** con el nombre de paquete
+   `com.lasombrarx.tuningflotante`. Descarga **google-services.json**.
+2. Copia ese archivo a `~/TuningFlotante/app/google-services.json` (y súbelo con git: no contiene claves privadas).
+   Con ese archivo presente, la compilación activa Firebase sola.
+3. En Firebase → Configuración del proyecto → Cuentas de servicio → "Generar nueva clave privada".
+   Guarda el JSON como secreto de GitHub llamado **FCM_SERVICE_ACCOUNT_JSON** (Settings → Secrets → Actions).
+   Este archivo NUNCA va en la app ni en el repositorio.
+
+Desde ese momento, cada etiqueta `v…` publica la Release y manda UN aviso al tema `tf-updates`
+(`.github/scripts/send_fcm.py`). Cada teléfono se suscribe al abrir la app. Para que un teléfono quede
+suscrito, debe instalar una versión que ya incluya Firebase y abrirla una vez.
+No está probado de extremo a extremo: prueba publicando una etiqueta nueva y mirando `gh run view --log`.
+
+## C. Mostrar pulsaciones en otras apps (opcional)
+Android exige un permiso que solo se concede con ADB, una vez. En Termux:
+```
+pkg install -y android-tools
+```
+Ajustes → Opciones de desarrollador → **Depuración inalámbrica** → "Vincular dispositivo con código". Luego:
+```
+adb pair IP:PUERTO_DE_VINCULACION
+adb connect IP:PUERTO
+adb shell pm grant com.lasombrarx.tuningflotante android.permission.WRITE_SECURE_SETTINGS
+```
+Sin esto, las pulsaciones solo se ven al dibujar con el lápiz (o activando "Mostrar toques" a mano en Opciones de desarrollador).
+
+## Límites honestos
+- El círculo y el panel de control SÍ pueden verse en el video: Android no permite excluirlos en grabación de pantalla completa. Usa 👁 para ocultarlos.
+- El video mantiene la orientación del inicio; si graba un juego horizontal, elige "Horizontal".
+- El audio interno depende de que la app de origen lo permita (Android 10+).

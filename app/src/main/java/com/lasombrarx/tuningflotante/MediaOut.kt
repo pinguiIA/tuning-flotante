@@ -73,7 +73,7 @@ object MediaOut {
             }
             val uri = c.contentResolver.insert(collection(video), v)
                 ?: throw IllegalStateException("No se pudo crear el archivo en el almacenamiento")
-            val pfd = c.contentResolver.openFileDescriptor(uri, "w")
+            val pfd = c.contentResolver.openFileDescriptor(uri, "rw")
             if (pfd == null) {
                 c.contentResolver.delete(uri, null, null)
                 throw IllegalStateException("No se pudo abrir el archivo para escribir")
